@@ -25,7 +25,7 @@
 {% endblock %}
 {% block content %}
 {% if pagename=='index' %}
-<main class="wrap" id="main">
+<main class="wrap" id="main" role="main">
 {% include "home.html" %}
 </main>
 {% else %}
@@ -34,7 +34,7 @@
 <details open id="navigation"><summary>Documentation</summary>
 <nav aria-label="Documentation">{{ toctree(maxdepth=1,collapse=False,includehidden=True,titles_only=True) }}</nav></details>
 </aside>
-<main id="main">
+<main id="main" role="main">
 <article class="body">{% block body %}{% endblock %}</article>
 <nav class="pager" aria-label="Previous and next">
 {% if prev %}<a href="{{ prev.link|e }}">← {{ prev.title|striptags }}</a>{% endif %}
