@@ -6,6 +6,9 @@ CD74 with different amounts of CD44 and CXCR4. The values are synthetic.
 After [installing pyCCC](installation.md), run the three blocks in order.
 They work offline with the base package.
 
+{download}`Download the Jupyter notebook <_static/mif-quickstart.ipynb>` to plot
+the two edges and compare the receptor contributions side by side.
+
 ## Score two receptor complexes
 
 Each row is a cell. The underscore joins required receptor subunits.

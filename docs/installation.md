@@ -1,12 +1,12 @@
 # Install pyCCC 1.0
 
-Use Python 3.10 or later and Git. In a terminal, create an isolated environment
-and install the tagged release.
+Use Python 3.10 or later. In a terminal, create an isolated environment
+and install the release wheel.
 
 ```bash
 python -m venv .venv
 source .venv/bin/activate
-python -m pip install "git+https://github.com/cheneyyu/pyccc.git@v1.0.0"
+python -m pip install "https://github.com/cheneyyu/pyccc/releases/download/v1.0.0/pyccc-1.0.0-py3-none-any.whl"
 ```
 
 In Windows PowerShell, activate the environment with
@@ -21,13 +21,25 @@ The expected output is `1.0.0`. The [quickstart](quickstart.md) scores six
 synthetic cells, traces one edge and saves the result. It works offline after
 installation, without R or a GPU.
 
+## Downloads
+
+The [1.0 release](https://github.com/cheneyyu/pyccc/releases/tag/v1.0.0)
+includes the wheel, source archive, offline documentation and checksums.
+To read the guides offline, extract `pyccc-1.0.0-docs.zip` and open
+`index.html` in a browser. To install from the tagged source with Git,
+run
+
+```bash
+python -m pip install "git+https://github.com/cheneyyu/pyccc.git@v1.0.0"
+```
+
 ## Optional features
 
 Install extras in the same environment. For example, to add Plotly and
 plotnine, run
 
 ```bash
-python -m pip install "pyccc[interactive,ggplot] @ git+https://github.com/cheneyyu/pyccc.git@v1.0.0"
+python -m pip install "pyccc[interactive,ggplot] @ https://github.com/cheneyyu/pyccc/releases/download/v1.0.0/pyccc-1.0.0-py3-none-any.whl"
 ```
 
 | Extra | Use |

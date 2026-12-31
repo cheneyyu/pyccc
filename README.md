@@ -9,10 +9,10 @@ recover the individual interactions behind it.
 
 ## Install
 
-With Python 3.10 or newer and Git, run
+With Python 3.10 or newer, run
 
 ```bash
-python -m pip install "git+https://github.com/cheneyyu/pyccc.git@v1.0.0"
+python -m pip install "https://github.com/cheneyyu/pyccc/releases/download/v1.0.0/pyccc-1.0.0-py3-none-any.whl"
 ```
 
 The example below runs offline after installation. See the [installation guide](docs/installation.md) for optional plotting backends, sequence models and BLAST+.
@@ -21,7 +21,7 @@ The example below runs offline after installation. See the [installation guide](
 
 In the illustration above, the MIF score from T cells is **1.167** for
 both monocytes and B cells. The bands show the contributions of two
-receptor complexes. You can reproduce the scores with six synthetic cells.
+receptor complexes. Reproduce the scores with six synthetic cells below or open the [Jupyter notebook](docs/_static/mif-quickstart.ipynb) to plot the contributions.
 
 ```python
 import numpy as np
