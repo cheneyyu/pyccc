@@ -2,6 +2,7 @@
 .uv-cache/
 .pyccc-cache/
 .r-lib/
+.r_libs/
 .agents/
 .codex/
 .mpl-cache/

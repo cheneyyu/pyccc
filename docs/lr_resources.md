@@ -6,7 +6,7 @@ resource exports used for experimental DB-free predictor training.
 Recommended install:
 
 ```bash
-python -m pip install "pyccc[ggplot,interactive,omnipath] @ git+https://github.com/cheneyyu/pyccc.git@main"
+python -m pip install "pyccc[ggplot,interactive,omnipath] @ git+https://github.com/cheneyyu/pyccc.git@v1.0.0"
 ```
 
 ## CellChatDB

@@ -1,10 +1,11 @@
-# Spatial Validation
+# Measure spatial enrichment
 
-Spatial validation tests whether candidate LR-driven CCC scores are enriched
-under spatial proximity compared with matched null models. It is plausibility
-evidence, not biochemical validation.
+Compare the scores of nearby sender and receiver cells with scores under
+matched null models. Enrichment indicates that the inferred network follows
+tissue structure. Other factors, including cell density and spatially
+restricted expression, can also produce this pattern.
 
-Inputs:
+## Prepare the inputs
 
 - `adata.obsm["spatial"]` with cell coordinates,
 - cell type labels in `adata.obs[groupby]`,

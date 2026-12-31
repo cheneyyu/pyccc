@@ -296,17 +296,28 @@ def compare_samples(
     align_groups: str = "union",
     pseudocount: float = 1e-9,
     significant_only: bool = False,
+    shared_scale: bool = False,
     **compute_kwargs,
 ) -> DifferentialCCC:
     """Compute and compare CCC directly from two AnnData samples.
 
     `a_adata` is treated as the numerator/new sample and `b_adata` as the
     denominator/reference sample. Any extra keyword arguments are passed to
-    `compute_communication` for both samples.
+    `compute_communication` for both samples. With shared_scale=True,
+    both CellChat-style analyses use the maximum across both LR matrices.
+    To reuse a fitted denominator across comparisons, pass expression_scale.
     """
 
     if align_groups not in {"union", "intersection", "strict"}:
         raise ValueError("`align_groups` must be one of: 'union', 'intersection', or 'strict'.")
+    if shared_scale:
+        from .scaling import audit_expression_scale
+        if compute_kwargs.get("score_method") != "cellchat" or compute_kwargs.get("expression_scale") is not None:
+            raise ValueError("shared_scale requires score_method='cellchat' and no fixed expression_scale.")
+        keys = ("layer", "use_raw", "gene_symbols_key", "cofactor_adjust", "condition_key", "condition")
+        audit = audit_expression_scale({"a": a_adata, "b": b_adata}, lr_table,
+                                       **{k: compute_kwargs[k] for k in keys if k in compute_kwargs})
+        compute_kwargs["expression_scale"] = float(audit.shared_scale.iloc[0])
     kwargs_a = dict(compute_kwargs)
     kwargs_b = dict(compute_kwargs)
     if "condition" not in kwargs_a and "condition_key" not in kwargs_a:

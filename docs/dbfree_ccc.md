@@ -1,18 +1,14 @@
-# Experimental DB-Free CCC
+# Rank candidate pairs with ESM C
 
-DB-free target-species CCC means the target species does not need a curated
-ligand-receptor database. The predictor still learns from curated resources in
-other species, then generates a candidate LR table for the target species from
-protein sequences and expression constraints.
+For animal species without a curated interaction catalogue, pyCCC can use protein sequences to prioritize expressed pairs. Models learn from annotated interactions in other species. The resulting candidates require experimental follow-up.
 
-This is experimental. Predicted LR rows are computational candidates, not
-validated biochemical interactions.
+Set `species_hint="animal"` for the bundled animal v1 models. See the [model card](predictor_model_card.md) for their training scope and the [sequence guide](sequence.md) to compare these rankings with local BLASTP matches.
 
-The intended production stack is:
+The bundled workflow combines four steps.
 
 ```text
 ESMC-300M mean-pooled protein embedding
-  -> LightGBM protein role classifiers
+  -> independently supervised LightGBM localization classifiers
   -> LightGBM pair ranker
   -> clade-aware LR-density prior
   -> CellChatDB-compatible predicted LR table
@@ -21,7 +17,7 @@ ESMC-300M mean-pooled protein embedding
 Install prediction dependencies only when needed:
 
 ```bash
-python -m pip install "pyccc[ggplot,interactive,omnipath,predict] @ git+https://github.com/cheneyyu/pyccc.git@main"
+python -m pip install "pyccc[ggplot,interactive,omnipath,predict] @ git+https://github.com/cheneyyu/pyccc.git@v1.0.0"
 ```
 
 ## Inputs
@@ -116,8 +112,11 @@ roles = pc.predict_protein_roles(
 )
 ```
 
-The cache key includes sequence hash, model name, model revision, pooling, and
-backend, so hash dry-run embeddings cannot overwrite real ESMC embeddings.
+The cache path includes sequence hash, model name, requested revision, pooling,
+backend, truncation length, and fixture dimension. Cached ESMC metadata also
+binds the vector to the resolved snapshot, weight file, and full weight SHA-256;
+a weight change invalidates the cached vector instead of silently restamping it.
+Hash dry-run embeddings therefore cannot overwrite real ESMC embeddings.
 
 ## Candidate Generation and Scoring
 
@@ -128,6 +127,7 @@ candidates = pc.generate_lr_candidates_dbfree(
     roles=roles,
     embeddings=emb,
     gene_id_key="gene_id",
+    expression_groupby="cell_type",
     expression_min_fraction=0.02,
     ligand_role_min=0.30,
     receptor_role_min=0.30,
@@ -144,9 +144,12 @@ scores = pc.score_lr_candidates(
 )
 ```
 
-`model_score` is the raw rank score used for top-K density filtering.
-`calibrated_probability` is produced by the held-out calibrator when the saved
-model includes one; otherwise it falls back to `model_score`.
+`model_score` is the raw pair-ranker score. `calibrated_rank_score` is the
+preferred calibrated selection field and falls back to `model_score` only when
+it is unavailable. The legacy
+`calibrated_probability` alias is retained for compatibility, but neither field
+is a biochemical interaction probability: calibration is relative to the
+training run's sampled pseudo-negative distribution.
 
 By default, candidate generation uses a role/expression cross product. Set
 `nearest_neighbor_pairs` above zero to reserve part of the candidate budget for
@@ -154,6 +157,22 @@ high-cosine ligand/receptor neighbors in ESMC embedding space. These rows keep
 `candidate_strategy="embedding_nearest_neighbor"` or a semicolon-separated
 combined strategy after deduplication, so downstream tables preserve where each
 candidate came from.
+
+Candidate generation is vectorized and bounded; it does not create one Python
+dictionary per pair. The returned frame includes a compact generation report
+at `candidates.attrs["candidate_generation"]`. If the requested neighbor
+reserve cannot be filled, unused capacity is filled with deterministic
+cross-product rows.
+
+With `expression_groupby="cell_type"`, expression filtering uses the maximum
+detected fraction in any cell group while also retaining global and
+maximum-within-group fractions in candidate provenance. This preserves a
+ligand restricted to a rare group that would fail a global-frequency filter.
+Without `expression_groupby`, the global fraction is used. The end-to-end
+wrapper sets `expression_groupby=groupby` automatically. It is also
+condition-aware: when `condition_key` and `condition` are given, candidate
+generation sees only observations from that condition rather than the pooled
+experiment.
 
 Users can bypass role prediction with explicit candidates:
 
@@ -181,7 +200,7 @@ predicted_db = pc.predict_lr_dbfree(
     role_model=None,
     ligand_candidates="known_secreted_genes.txt",
     receptor_candidates="known_surface_genes.txt",
-    model="universal_esmc300m_lgbm_pair_ranker_v0",
+    model="/path/to/validated_pair_ranker_v1",
     density_prior="auto",
 )
 ```
@@ -202,19 +221,31 @@ predicted_db = pc.build_predicted_lr_table(
 ```
 
 The output is a normal `CellChatDB` object. It includes `model_score`,
-`calibrated_probability`, `density_prior`, `density_rank`, confidence,
+`calibrated_rank_score`, the compatibility alias `calibrated_probability`,
+`selection_score`, `density_prior`, `density_rank`, confidence,
 provenance columns, ligand/receptor role scores, secreted/membrane role scores,
 nearest-reference annotations, warnings, and prediction summary metadata. The
 summary also records the target pair count, capped target count, achieved
-density, density delta, and density ratio.
+density, density delta, density ratio, and `selection_score_column`.
 
-When a trained pair ranker is used, `score_lr_candidates(...)` annotates each
+Selection defaults to `calibrated_rank_score`; it falls back to `model_score`
+only when the calibrated field is absent. `min_score`, density filling, and
+sorting therefore operate on the emitted `selection_score`. This is an explicit
+ranking scale under the sampled pseudo-negative distribution, not an
+interaction probability.
+
+When called directly with its compatibility defaults,
+`score_lr_candidates(...)` annotates each
 candidate with the nearest curated positive LR pair in the ranker feature
 space: `nearest_reference_ligand`, `nearest_reference_receptor`,
 `nearest_reference_lr`, `nearest_reference_species`,
 `nearest_reference_resource`, `nearest_reference_pathway`, and
 `nearest_reference_distance`. The primary pathway remains
 `DB-free predicted`; nearest-reference pathway is interpretive provenance only.
+The end-to-end predictor instead annotates only the final density-selected LR
+rows, avoiding an exact nearest-reference search across millions of discarded
+candidates. Set `annotate_nearest_reference=False` when this provenance is not
+needed.
 The `warning` column records fallback choices such as heuristic rankers,
 heuristic role models, hash embeddings, or default density priors.
 
@@ -229,6 +260,50 @@ print(density_gates)
 print(density_gates.attrs["passed"])
 ```
 
+## Communication Score and Inference
+
+`compute_dbfree_communication(...)` defaults to `lr_score_column="auto"`.
+It uses `calibrated_rank_score` when present, otherwise `model_score`, and
+combines that fixed LR prior with expression evidence:
+
+```text
+communication_score = expression_score * lr_prior_score ** lr_score_power
+```
+
+The interaction table exposes `expression_score`, `lr_prior_score`, and
+`communication_score`. For plotting compatibility, `prob` is set to the same
+combined score. Neither `prob` nor `calibrated_rank_score` is a biochemical
+interaction probability. `calibrated_rank_score` is calibrated only against
+the training run's sampled pseudo-negative distribution.
+
+The default `n_permutations=0` is score-only inference. In that mode `pvalue`
+and `qvalue` are missing and `inference_status="score_only"`; do not describe
+the rows as significant. `CCCResult.significant()` returns an empty table when
+no finite p-values exist; inspect `res.interactions` for the untested ranking.
+
+For tested inference, request permutations and choose an FDR family:
+
+```python
+res, predicted_db = pc.compute_dbfree_communication(
+    adata,
+    groupby="cell_type",
+    protein_sequence_key="protein_sequence",
+    condition_key="condition",
+    condition="treated",
+    permutation_block_key="donor",
+    n_permutations=1000,
+    fdr_scope="global",  # or "source_target" / "lr"
+    return_lr_table=True,
+)
+```
+
+`permutation_block_key` shuffles cell-group labels within each donor/sample
+block. It fails when no block contains at least two cell groups, because a
+within-block label-permutation null cannot then be formed. Tested rows carry
+`inference_status="tested"` and Benjamini-Hochberg `qvalue`. These p/q-values
+test the group-specific expression pattern conditional on the fixed LR prior;
+they do not validate ligand-receptor binding.
+
 ## End-to-End Wrapper
 
 ```python
@@ -238,15 +313,20 @@ res, predicted_db = pc.compute_dbfree_communication(
     protein_sequence_key="protein_sequence",  # or cds_sequence_key="cds"
     gene_id_key="gene_id",
     species_name="target_species",
-    species_hint="unknown",
+    species_hint="animal",
     density_prior="auto",
     embedding_model_name=pc.ESMC_300M_MODEL_NAME,
+    embedding_batch_size=8,
+    score_batch_size=50000,
+    min_gene_match_fraction=0.60,
     min_score=0.50,
     max_pairs=50000,
     max_pairs_per_ligand=200,
     max_pairs_per_receptor=200,
     cache_dir=".pyccc-cache",
     score_method="cellchat",
+    lr_score_column="auto",
+    n_permutations=0,  # score-only; no p-value or q-value
     return_lr_table=True,
 )
 ```
@@ -273,28 +353,67 @@ The wrapper also records expression/protein ID coverage in metadata:
 `n_expression_only_genes`, and `n_protein_only_genes`. If either unmatched
 set is non-empty, the predicted LR table warning column records
 `unmatched_expression_genes` or `unmatched_protein_genes`.
+Invalid translations and proteins with internal stops are excluded before the
+embedding step and reported with `invalid_protein_sequences_excluded`. Only
+proteins matching the selected expression gene universe are embedded.
 
-By default the wrapper assumes the production stack: ESMC-300M mean-pooled
-embeddings, trained LightGBM protein role classifiers, a trained LightGBM pair
-ranker, and a clade-aware density prior. The universal role and pair models are
-bundled in `pyccc.models` and exposed as `pc.DEFAULT_DBFREE_ROLE_MODEL` and
-`pc.DEFAULT_DBFREE_PAIR_MODEL`; pass explicit paths only when replacing them.
+Candidate expression filtering uses the same `layer` or `raw.X` selected for
+communication and the maximum expression fraction within any `groupby` group.
+Repeated `gene_id_key` values are collapsed using expression in any matching
+feature, so duplicate identifiers cannot multiply candidate rows. When one
+condition is requested, the wrapper subsets to that condition before candidate
+generation and records `dbfree_candidate_condition`.
+
+By default the wrapper assumes the intended execution stack: ESMC-300M
+mean-pooled embeddings, independently supervised LightGBM localization
+classifiers, a trained LightGBM pair ranker, and a clade-aware density prior.
+The validated v1 stack name is
+`esmc300m_independent_localization_lgbm_pair_ranker_clade_density_v1` and is
+propagated from the pair card. The universal role and pair models are
+retained in `pyccc.models` as explicit v0 reproducibility aliases. The
+`pc.DEFAULT_DBFREE_ROLE_MODEL` and `pc.DEFAULT_DBFREE_PAIR_MODEL` constants now
+resolve to the validated animal v1 artifacts. That default does not infer a
+domain: callers must still pass `species_hint="animal"`.
 Fixture-only hash embeddings, heuristic role/ranker models, or scalar density
 priors require `allow_fixture_models=True`; use that only for tests or dry runs.
 
+The bundled v0 artifacts predate species-scoped training identities and do not
+clear every required leave-species/resource/family baseline gate. They remain
+explicit historical aliases, and the spatial acceptance checker treats any
+attempted skipped or failed split as a failed model gate.
+The v0 `secreted_like` and `membrane_like` training labels are LR endpoint
+proxies rather than independent localization assays; output records
+`role_localization_labels_are_endpoint_proxies` so those columns are not
+mistaken for SignalP or transmembrane-domain evidence.
+The v1 localization protocol instead requires reviewed external localization
+evidence, treats absent evidence as unknown, and validates by species and
+MMseqs operational homology family before it can emit a runtime model.
+
 With `density_prior="auto"`, `predict_lr_dbfree(...)` first looks for
 `density_prior.tsv` in the LR ranker model directory and uses the row matching
-`species_hint` by `clade` when available. If a density table exists but no row
-matches the target hint, pyccc falls back to the median prior across table rows
-and records `density_mode="table_fallback_median"`. In production mode, a
-trained-model `density_prior.tsv` or explicit clade/species-hint density table
-is required. The conservative default density is only available when
-`allow_fixture_models=True`.
+`species_hint` by `clade`. Production mode requires an explicit, non-`unknown`
+hint supported by both model cards and exactly one finite `(0, 1]` density row;
+missing or out-of-domain hints fail before embedding. Median/default fallback
+is limited to direct low-level or `allow_fixture_models=True` use and is not a
+production prediction path.
+
+## Spatial Validation Semantics
+
+Contact and exponential spatial kernels exclude the diagonal contribution from
+each cell to itself. Same-group weights therefore use
+`n_group * (n_group - 1)` ordered distinct-cell pairs; a singleton group has
+zero same-group spatial weight. Communication between two distinct cells in
+the same annotated group remains allowed. Spatial enrichment is plausibility
+evidence after model acceptance, not biochemical LR validation and not a way to
+override a failed model gate.
 
 ## Limitations
 
+- "DB-free" means no curated LR database is needed for the target species; the
+  predictor itself is trained from curated resources in other species.
 - Do not interpret candidate rows as validated LR biology.
 - Do not invent curated pathway labels; predicted rows use
   `pathway = "DB-free predicted"`.
-- Use leave-species/resource/family validation before making biological claims.
+- Require all configured leave-species/resource/family quality gates to pass
+  before a model-performance claim; a skipped split is not a pass.
 - Use spatial validation as plausibility evidence only.

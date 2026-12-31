@@ -3,6 +3,7 @@ from __future__ import annotations
 import pandas as pd
 
 from .analysis import CCCResult
+from .importers import ImportProvenance, ScoreSpec, import_liana_results
 
 
 def run_liana(adata, *, groupby: str, resource_name: str = "consensus", **kwargs):
@@ -30,30 +31,19 @@ def from_liana_results(
     score_col: str | None = None,
     pvalue_col: str | None = None,
 ) -> CCCResult:
-    """Convert a LIANA result table into a pyccc CCCResult.
+    """Compatibility wrapper around :func:`import_liana_results`.
 
-    Expected LIANA columns are mapped flexibly: source/target, ligand/receptor,
-    magnitude_rank or score, and specificity_rank or pvalue when available.
-    Lower LIANA ranks are converted into larger pyccc probabilities.
+    The selected LIANA metric is copied to ``score`` on its native scale.
+    In particular, rank columns are no longer inverted and relabelled as a
+    probability. All original LIANA columns remain available with an
+    ``upstream__`` prefix.
     """
 
     df = liana_res.copy()
-    rename = {
-        "source": "source",
-        "target": "target",
-        "ligand_complex": "ligand",
-        "receptor_complex": "receptor",
-        "ligand": "ligand",
-        "receptor": "receptor",
-    }
-    df = df.rename(columns={k: v for k, v in rename.items() if k in df.columns})
-    required = {"source", "target", "ligand", "receptor"}
-    missing = sorted(required - set(df.columns))
-    if missing:
-        raise ValueError(f"LIANA result is missing required mapped columns: {missing}")
-
-    if "pathway" not in df.columns:
-        df["pathway"] = "liana"
+    if "ligand_complex" not in df and "ligand" in df:
+        df["ligand_complex"] = df["ligand"]
+    if "receptor_complex" not in df and "receptor" in df:
+        df["receptor_complex"] = df["receptor"]
     if score_col is None:
         for candidate in ("magnitude_rank", "lr_means", "score", "prob"):
             if candidate in df.columns:
@@ -62,41 +52,64 @@ def from_liana_results(
     if score_col is None:
         raise ValueError("Could not infer a LIANA score column; pass `score_col=`.")
 
-    score = pd.to_numeric(df[score_col], errors="coerce")
-    if score_col.endswith("_rank") or "rank" in score_col:
-        df["prob"] = 1.0 / (score + 1e-9)
-    else:
-        df["prob"] = score
-    df["prob"] = df["prob"].fillna(0.0)
-
     if pvalue_col is None:
-        for candidate in ("specificity_rank", "pvalue", "p_value", "padj"):
+        for candidate in (
+            "cellphone_pvals",
+            "pvalue",
+            "p_value",
+            "padj",
+        ):
             if candidate in df.columns:
                 pvalue_col = candidate
                 break
-    df["pvalue"] = pd.to_numeric(df[pvalue_col], errors="coerce") if pvalue_col else pd.NA
-    df["annotation"] = df.get("annotation", "")
-    df["ligand_expr"] = df.get("ligand_expr", pd.NA)
-    df["receptor_expr"] = df.get("receptor_expr", pd.NA)
-    df["ligand_pct"] = df.get("ligand_pct", pd.NA)
-    df["receptor_pct"] = df.get("receptor_pct", pd.NA)
-    df["condition"] = condition or ""
-
-    if groups is None:
-        groups = sorted(set(df["source"].astype(str)).union(df["target"].astype(str)))
-    out_cols = [
-        "source",
-        "target",
-        "ligand",
-        "receptor",
-        "pathway",
-        "annotation",
-        "ligand_expr",
-        "receptor_expr",
-        "ligand_pct",
-        "receptor_pct",
-        "prob",
-        "pvalue",
-        "condition",
-    ]
-    return CCCResult(df[out_cols].copy(), groupby=groupby, groups=list(groups), condition=condition, lr_name="liana")
+    is_rank = "rank" in str(score_col).lower()
+    spec = ScoreSpec(
+        value_column=str(score_col),
+        name=str(score_col),
+        semantics=(
+            f"LIANA {score_col} retained on its native scale; "
+            + (
+                "lower values indicate stronger rank"
+                if is_rank
+                else "orientation follows the selected LIANA metric"
+            )
+        ),
+        higher_is_better=not is_rank,
+        scale="rank_[0,1]" if is_rank else "native_upstream_scale",
+        pvalue_column=(
+            None if pvalue_col == "cellphone_pvals" else pvalue_col
+        ),
+        pvalue_semantics=(
+            None
+            if pvalue_col == "cellphone_pvals"
+            else (
+                f"upstream statistical column {pvalue_col}"
+                if pvalue_col
+                else None
+            )
+        ),
+        auxiliary_statistics=(
+            {
+                "cellphone_pvals": (
+                    "LIANA CellPhoneDB component p-value; not a p-value for "
+                    f"the selected {score_col} metric"
+                )
+            }
+            if pvalue_col == "cellphone_pvals"
+            else {}
+        ),
+    )
+    return import_liana_results(
+        df,
+        groupby=groupby,
+        groups=groups,
+        condition=condition,
+        score_spec=spec,
+        provenance=ImportProvenance(
+            upstream_method="LIANA+",
+            method_version="unknown",
+            upstream_resource="unknown",
+            resource_version=None,
+            result_type="liana_res",
+        ),
+    )

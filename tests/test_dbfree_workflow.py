@@ -4,6 +4,7 @@ import pytest
 from anndata import AnnData
 
 import pyccc as pc
+from pyccc.lr_prediction import _validate_dbfree_prediction_stack
 
 
 def test_dbfree_toy_prediction_runs_through_compute_communication(tmp_path):
@@ -50,6 +51,8 @@ def test_dbfree_toy_prediction_runs_through_compute_communication(tmp_path):
     assert "unmatched_expression_genes" in warnings
     assert "unmatched_protein_genes" in warnings
     assert "prediction_summary" in predicted.metadata
+    assert "scored_pairs" not in predicted.metadata
+    assert "candidate_generation" in predicted.metadata
     assert "gene_match" in predicted.metadata
     assert predicted.metadata["gene_match_summary"] == {
         "n_expression_genes": 4,
@@ -234,6 +237,143 @@ def test_dbfree_production_stack_rejects_implicit_fixture_models(tmp_path):
     assert "LightGBM pair ranker" in message
     assert "clade-aware density" in message
     assert "allow_fixture_models=True" in message
+
+
+def test_bundled_animal_v1_stack_is_production_gated_by_clade():
+    status = _validate_dbfree_prediction_stack(
+        model=pc.DEFAULT_DBFREE_PAIR_MODEL,
+        role_model=pc.DEFAULT_DBFREE_ROLE_MODEL,
+        role_model_bypassed=False,
+        density_prior="auto",
+        species_hint="animal",
+        embedding_backend="auto",
+        embedding_model_name=pc.ESMC_300M_MODEL_NAME,
+        allow_fixture_models=False,
+    )
+    assert status == {
+        "resolved_clade": "animal",
+        "supported_clades": ["animal"],
+        "density_match_mode": "clade_exact",
+        "embedding_model_weight_sha256": "323dff9fbf3fef297a74f4f18b6528e6f2e599b0bcf72b6927516804015becea",
+    }
+
+    for unsupported in ("unknown", "plant"):
+        with pytest.raises(ValueError, match="supported clade|does not support"):
+            _validate_dbfree_prediction_stack(
+                model=pc.DEFAULT_DBFREE_PAIR_MODEL,
+                role_model=pc.DEFAULT_DBFREE_ROLE_MODEL,
+                role_model_bypassed=False,
+                density_prior="auto",
+                species_hint=unsupported,
+                embedding_backend="auto",
+                embedding_model_name=pc.ESMC_300M_MODEL_NAME,
+                allow_fixture_models=False,
+            )
+
+
+def test_dbfree_production_stack_rejects_legacy_or_endpoint_proxy_artifacts(tmp_path):
+    role_dir = tmp_path / "role"
+    pair_dir = tmp_path / "pair"
+    role_dir.mkdir()
+    pair_dir.mkdir()
+    (role_dir / "role_model.joblib").write_bytes(b"fixture")
+    (pair_dir / "lr_link_model.joblib").write_bytes(b"fixture")
+    (pair_dir / "density_prior.tsv").write_text("clade\tdensity_prior\nanimal\t0.01\n", encoding="utf-8")
+    (role_dir / "model_card.json").write_text(
+        '{"artifact_status":"legacy_retraining_required","quality_gate_passed":false,'
+        '"classifier":"lightgbm","localization_labels_independent":false,'
+        '"role_label_source":"lr_endpoint_proxy"}',
+        encoding="utf-8",
+    )
+    (pair_dir / "model_card.json").write_text(
+        '{"artifact_status":"legacy_retraining_required","quality_gate_passed":false,"model_type":"lightgbm"}',
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError) as error:
+        _validate_dbfree_prediction_stack(
+            model=pair_dir,
+            role_model=role_dir,
+            role_model_bypassed=False,
+            density_prior="auto",
+            species_hint="animal",
+            embedding_backend="auto",
+            embedding_model_name=pc.ESMC_300M_MODEL_NAME,
+            allow_fixture_models=False,
+        )
+
+    message = str(error.value)
+    assert "artifact_status=validated" in message
+    assert "independent localization labels" in message
+    assert "pass every required quality gate" in message
+
+
+def test_dbfree_production_stack_accepts_only_release_gated_v1_cards(tmp_path):
+    role_dir = tmp_path / "role"
+    pair_dir = tmp_path / "pair"
+    role_dir.mkdir()
+    pair_dir.mkdir()
+    (role_dir / "role_model.joblib").write_bytes(b"fixture")
+    (pair_dir / "lr_link_model.joblib").write_bytes(b"fixture")
+    (pair_dir / "density_prior.tsv").write_text("clade\tdensity_prior\nanimal\t0.01\n", encoding="utf-8")
+    (role_dir / "model_card.json").write_text(
+        '{"artifact_status":"validated","quality_gate_passed":true,'
+        '"classifier":"lightgbm","localization_labels_independent":true,'
+        '"role_label_source":"independent_localization_evidence",'
+        '"supported_clades":["animal"],"out_of_domain_policy":"fail_closed",'
+        '"embedding_model":{"model_revision":["snapshot-a"],'
+        '"model_weight_sha256":["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]}}',
+        encoding="utf-8",
+    )
+    (pair_dir / "model_card.json").write_text(
+        '{"artifact_status":"validated","quality_gate_passed":true,"model_type":"lightgbm",'
+        '"supported_clades":["animal"],"out_of_domain_policy":"fail_closed",'
+        '"embedding_model":{"model_revision":["snapshot-a"],'
+        '"model_weight_sha256":["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]}}',
+        encoding="utf-8",
+    )
+
+    status = _validate_dbfree_prediction_stack(
+        model=pair_dir,
+        role_model=role_dir,
+        role_model_bypassed=False,
+        density_prior="auto",
+        species_hint="animal",
+        embedding_backend="auto",
+        embedding_model_name=pc.ESMC_300M_MODEL_NAME,
+        allow_fixture_models=False,
+    )
+    assert status == {
+        "resolved_clade": "animal",
+        "supported_clades": ["animal"],
+        "density_match_mode": "clade_exact",
+        "embedding_model_weight_sha256": "a" * 64,
+    }
+
+    for unsupported in ("", "unknown", "plant"):
+        with pytest.raises(ValueError, match="supported clade|does not support"):
+            _validate_dbfree_prediction_stack(
+                model=pair_dir,
+                role_model=role_dir,
+                role_model_bypassed=False,
+                density_prior="auto",
+                species_hint=unsupported,
+                embedding_backend="auto",
+                embedding_model_name=pc.ESMC_300M_MODEL_NAME,
+                allow_fixture_models=False,
+            )
+
+    with pytest.raises(ValueError, match="no exact row"):
+        _validate_dbfree_prediction_stack(
+            model=pair_dir,
+            role_model=role_dir,
+            role_model_bypassed=False,
+            density_prior=pd.DataFrame({"clade": ["plant"], "density_prior": [0.01]}),
+            species_hint="animal",
+            embedding_backend="auto",
+            embedding_model_name=pc.ESMC_300M_MODEL_NAME,
+            allow_fixture_models=False,
+        )
 
 
 def test_dbfree_wrapper_can_bypass_role_model_with_explicit_candidates(tmp_path):

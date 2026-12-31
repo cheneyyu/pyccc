@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 from pathlib import Path
 from typing import Sequence
@@ -15,6 +16,7 @@ from scipy.spatial.distance import cdist
 import pyccc as pc
 from pyccc import spatial_validation as sv
 from pyccc.database import normalize_lr_table
+from pyccc.embeddings import _esmc_package_revision, _esmc_package_weight_sha256, _is_esmc_300m
 from pyccc.model_resources import resolve_dbfree_model_path
 from dbfree_validation_utils import (
     checksum_short,
@@ -22,6 +24,8 @@ from dbfree_validation_utils import (
     manifest_results_dir,
     read_tsv,
     selected_sections,
+    sha256_file,
+    utc_now,
     write_tsv,
 )
 
@@ -34,6 +38,17 @@ def main() -> None:
     parser.add_argument("--manifest", required=True)
     parser.add_argument("--results-dir", default=None)
     parser.add_argument("--predicted-lr", default=None)
+    reuse_group = parser.add_mutually_exclusive_group()
+    reuse_group.add_argument(
+        "--force-predict",
+        action="store_true",
+        help="Ignore an existing default predicted_lr.tsv and regenerate it from the resolved manifest inputs.",
+    )
+    reuse_group.add_argument(
+        "--accept-unverified-predicted-lr",
+        action="store_true",
+        help="Explicitly reuse a legacy default predicted_lr.tsv that has no matching prediction fingerprint.",
+    )
     parser.add_argument("--section", action="append", default=[])
     parser.add_argument("--smoke-only", action="store_true")
     parser.add_argument("--n-permutations", type=int, default=None)
@@ -65,7 +80,14 @@ def main() -> None:
     spatial_weight_max_cells = None if spatial_weight_max_cells is None else int(spatial_weight_max_cells)
     dbfree_score_cfg = dict(spatial_cfg.get("dbfree_score", {}))
     prepared = _prepared_paths(results_dir, sections)
-    predicted_lr = _load_or_predict_lr(manifest, results_dir, args.predicted_lr, prepared)
+    predicted_lr = _load_or_predict_lr(
+        manifest,
+        results_dir,
+        args.predicted_lr,
+        prepared,
+        force_predict=args.force_predict,
+        accept_unverified=args.accept_unverified_predicted_lr,
+    )
     predicted_lr = _limit_lr_for_validation(predicted_lr, max(top_k_values) if top_k_values else 5000)
     _write_model_card_summary(manifest, results_dir)
 
@@ -205,10 +227,31 @@ def _load_or_predict_lr(
     results_dir: Path,
     predicted_lr_path: str | None,
     prepared: dict[str, str],
+    *,
+    force_predict: bool = False,
+    accept_unverified: bool = False,
 ) -> pd.DataFrame:
     path = Path(predicted_lr_path) if predicted_lr_path else results_dir / "predicted_lr.tsv"
-    if path.exists():
+    if predicted_lr_path and path.exists():
         return pd.read_csv(path, sep="\t")
+    fingerprint_path = results_dir / "prediction_stage_manifest.json"
+    fingerprint = _prediction_stage_fingerprint(manifest, prepared)
+    if path.exists() and not force_predict:
+        recorded = _read_json(fingerprint_path)
+        if recorded.get("fingerprint") == fingerprint["fingerprint"] and recorded.get("status") == "success":
+            return pd.read_csv(path, sep="\t")
+        if accept_unverified:
+            print(
+                f"WARNING: reusing unverified DB-free prediction cache at {path}; "
+                "the prediction fingerprint is absent or stale.",
+                flush=True,
+            )
+            return pd.read_csv(path, sep="\t")
+        raise RuntimeError(
+            f"Refusing to reuse stale or unverified DB-free prediction cache: {path}. "
+            "Use --force-predict to regenerate it, --predicted-lr for an explicit external table, "
+            "or --accept-unverified-predicted-lr only for a deliberate legacy reuse."
+        )
     cfg = dict(manifest.get("prediction", {}))
     role_model = _resolve_optional_model_dir(cfg.get("role_model"), expected_file="role_model.joblib")
     pair_model = _resolve_optional_model_dir(cfg.get("pair_model"), expected_file="lr_link_model.joblib")
@@ -226,40 +269,173 @@ def _load_or_predict_lr(
             + "; ".join(missing)
             + ". Provide --predicted-lr for validation-only runs."
         )
-    prepared_adatas = [sc.read_h5ad(path) for path in prepared.values()]
-    gene_lookup = _union_gene_lookup(prepared_adatas)
-    union = ad.concat(prepared_adatas, join="outer", merge="same")
-    union.var["gene_id"] = [gene_lookup.get(str(name), str(name)) for name in union.var_names.astype(str)]
-    predicted = pc.predict_lr_dbfree(
-        union,
-        protein_fasta=str(manifest["protein_fasta"]),
-        gene_id_key="gene_id",
-        species_name=str(manifest["species"]).replace(" ", "_"),
-        species_hint=str(manifest.get("clade", manifest.get("species_hint", "unknown"))),
-        role_model=str(role_model),
-        model=str(pair_model),
-        density_prior=cfg.get("density_prior", "auto"),
-        embedding_model_name=str(cfg.get("embedding_model", pc.ESMC_300M_MODEL_NAME)),
-        embedding_model_revision=_prediction_embedding_revision(cfg),
-        expression_min_fraction=float(cfg.get("expression_min_fraction", 0.01)),
-        ligand_role_min=float(cfg.get("ligand_role_min", 0.2)),
-        receptor_role_min=float(cfg.get("receptor_role_min", 0.2)),
-        max_ligands=int(cfg.get("max_ligands", 2500)),
-        max_receptors=int(cfg.get("max_receptors", 3500)),
-        max_candidate_pairs=int(cfg.get("max_candidate_pairs", 2_000_000)),
-        nearest_neighbor_pairs=int(cfg.get("nearest_neighbor_pairs", 500_000)),
-        nearest_neighbors_per_ligand=int(cfg.get("nearest_neighbors_per_ligand", 50)),
-        min_score=float(cfg.get("min_score", 0.5)),
-        max_pairs=int(cfg.get("max_pairs", 50_000)),
-        max_pairs_per_ligand=int(cfg.get("max_pairs_per_ligand", 200)),
-        max_pairs_per_receptor=int(cfg.get("max_pairs_per_receptor", 200)),
-        cache_dir="data/cache/pyccc_dbfree",
+    started_at = utc_now()
+    _write_json_atomic({**fingerprint, "status": "running", "started_at": started_at}, fingerprint_path)
+    try:
+        prepared_adatas = [sc.read_h5ad(path) for path in prepared.values()]
+        gene_lookup = _union_gene_lookup(prepared_adatas)
+        union = ad.concat(prepared_adatas, join="outer", merge="same")
+        union.var["gene_id"] = [gene_lookup.get(str(name), str(name)) for name in union.var_names.astype(str)]
+        predicted = pc.predict_lr_dbfree(
+            union,
+            protein_fasta=str(manifest["protein_fasta"]),
+            gene_id_key="gene_id",
+            species_name=str(manifest["species"]).replace(" ", "_"),
+            species_hint=str(manifest.get("clade", manifest.get("species_hint", "unknown"))),
+            role_model=str(role_model),
+            model=str(pair_model),
+            density_prior=cfg.get("density_prior", "auto"),
+            embedding_model_name=str(cfg.get("embedding_model", pc.ESMC_300M_MODEL_NAME)),
+            embedding_model_revision=_prediction_embedding_revision(cfg),
+            embedding_batch_size=int(cfg.get("embedding_batch_size", 8)),
+            embedding_device=str(cfg.get("embedding_device", "auto")),
+            embedding_max_sequence_length=int(cfg.get("embedding_max_sequence_length", 2048)),
+            expression_groupby=str(cfg.get("expression_groupby", "pyccc_group")),
+            expression_min_fraction=float(cfg.get("expression_min_fraction", 0.01)),
+            ligand_role_min=float(cfg.get("ligand_role_min", 0.2)),
+            receptor_role_min=float(cfg.get("receptor_role_min", 0.2)),
+            max_ligands=int(cfg.get("max_ligands", 2500)),
+            max_receptors=int(cfg.get("max_receptors", 3500)),
+            max_candidate_pairs=int(cfg.get("max_candidate_pairs", 2_000_000)),
+            nearest_neighbor_pairs=int(cfg.get("nearest_neighbor_pairs", 500_000)),
+            nearest_neighbors_per_ligand=int(cfg.get("nearest_neighbors_per_ligand", 50)),
+            min_score=float(cfg.get("min_score", 0.5)),
+            max_pairs=int(cfg.get("max_pairs", 50_000)),
+            max_pairs_per_ligand=int(cfg.get("max_pairs_per_ligand", 200)),
+            max_pairs_per_receptor=int(cfg.get("max_pairs_per_receptor", 200)),
+            score_batch_size=int(cfg.get("score_batch_size", 50_000)),
+            min_gene_match_fraction=float(cfg.get("min_gene_match_fraction", manifest.get("publishable_gene_match_min", 0.0))),
+            cache_dir="data/cache/pyccc_dbfree",
+        )
+        _write_tsv_atomic(predicted.interactions, path)
+        _write_prediction_sidecars(predicted, results_dir)
+    except Exception as exc:
+        _write_json_atomic(
+            {
+                **fingerprint,
+                "status": "failed",
+                "started_at": started_at,
+                "completed_at": utc_now(),
+                "error_type": type(exc).__name__,
+                "error": str(exc),
+            },
+            fingerprint_path,
+        )
+        raise
+    _write_json_atomic(
+        {**fingerprint, "status": "success", "started_at": started_at, "completed_at": utc_now()},
+        fingerprint_path,
     )
-    write_tsv(predicted.interactions, path)
+    return predicted.interactions
+
+
+def _prediction_stage_fingerprint(
+    manifest: dict[str, object],
+    prepared: dict[str, str],
+) -> dict[str, object]:
+    cfg = dict(manifest.get("prediction", {}))
+    role_path = _resolve_optional_model_dir(cfg.get("role_model"), expected_file="role_model.joblib")
+    pair_path = _resolve_optional_model_dir(cfg.get("pair_model"), expected_file="lr_link_model.joblib")
+    protein_fasta = Path(str(manifest.get("protein_fasta", "")))
+    components = {
+        "schema_version": 2,
+        "dataset": str(manifest.get("name", "")),
+        "species": str(manifest.get("species", "")),
+        "clade": str(manifest.get("clade", "")),
+        "prediction": cfg,
+        "embedding_runtime": _embedding_runtime_identity(cfg),
+        "protein_fasta": {"path": str(protein_fasta), "sha256": _checksum_full(protein_fasta)},
+        "role_model": {
+            "path": _model_path_string(role_path),
+            "sha256": _checksum_model_file_full(role_path, "role_model.joblib"),
+            "card_sha256": _checksum_model_file_full(role_path, "model_card.json"),
+        },
+        "pair_model": {
+            "path": _model_path_string(pair_path),
+            "sha256": _checksum_model_file_full(pair_path, "lr_link_model.joblib"),
+            "card_sha256": _checksum_model_file_full(pair_path, "model_card.json"),
+            "density_sha256": _checksum_model_file_full(pair_path, "density_prior.tsv"),
+        },
+        "prepared_sections": {
+            str(section): {"path": str(path), "sha256": _checksum_full(path)}
+            for section, path in sorted(prepared.items())
+        },
+    }
+    canonical = json.dumps(components, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    return {"fingerprint": hashlib.sha256(canonical.encode("utf-8")).hexdigest(), "components": components}
+
+
+def _embedding_runtime_identity(cfg: dict[str, object]) -> dict[str, str]:
+    """Fingerprint the actual ESMC snapshot/weight used by prediction."""
+
+    model_name = str(cfg.get("embedding_model", pc.ESMC_300M_MODEL_NAME))
+    backend = str(cfg.get("embedding_backend", "auto"))
+    identity = {
+        "model_name": model_name,
+        "requested_revision": str(cfg.get("embedding_revision") or cfg.get("embedding_model_revision") or ""),
+        "backend": backend,
+        "resolved_revision": "",
+        "revision_status": "not_applicable",
+        "model_weight_file": "",
+        "model_weight_sha256": "",
+    }
+    if backend != "hash" and _is_esmc_300m(model_name):
+        revision, status, weight_file = _esmc_package_revision()
+        identity.update(
+            {
+                "resolved_revision": revision,
+                "revision_status": status,
+                "model_weight_file": weight_file,
+                "model_weight_sha256": _esmc_package_weight_sha256(),
+            }
+        )
+    return identity
+
+
+def _write_tsv_atomic(frame: pd.DataFrame, path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.tmp")
+    try:
+        frame.to_csv(temporary, sep="\t", index=False)
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _write_prediction_sidecars(predicted, results_dir: Path) -> None:
     summary = predicted.metadata.get("prediction_summary")
     if isinstance(summary, pd.DataFrame):
-        write_tsv(summary, results_dir / "prediction_summary.tsv")
-    return predicted.interactions
+        _write_tsv_atomic(summary, results_dir / "prediction_summary.tsv")
+    gene_match = predicted.metadata.get("gene_match")
+    if isinstance(gene_match, pd.DataFrame):
+        _write_tsv_atomic(gene_match, results_dir / "gene_protein_match.tsv")
+    gene_summary = predicted.metadata.get("gene_match_summary")
+    if isinstance(gene_summary, dict):
+        summary_row = dict(gene_summary)
+        denominator = int(summary_row.get("n_expression_genes", 0) or 0)
+        summary_row["matched_fraction"] = (
+            float(summary_row.get("n_matched_genes", 0) or 0) / denominator if denominator else 0.0
+        )
+        _write_tsv_atomic(pd.DataFrame([summary_row]), results_dir / "gene_protein_match_summary.tsv")
+
+
+def _write_json_atomic(value: dict[str, object], path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.tmp")
+    try:
+        temporary.write_text(json.dumps(value, indent=2, sort_keys=True), encoding="utf-8")
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _checksum_full(path: str | Path) -> str:
+    file_path = Path(path)
+    return sha256_file(file_path) if file_path.exists() else ""
+
+
+def _checksum_model_file_full(path: Path | None, file_name: str) -> str:
+    return _checksum_full(path / file_name) if path is not None else ""
 
 
 def _limit_lr_for_validation(lr: pd.DataFrame, max_pairs: int) -> pd.DataFrame:
@@ -286,6 +462,7 @@ def _union_gene_lookup(adatas: list) -> dict[str, str]:
 
 def _write_model_card_summary(manifest: dict[str, object], results_dir: Path) -> None:
     cfg = dict(manifest.get("prediction", {}))
+    embedding_runtime = _embedding_runtime_identity(cfg)
     role_manifest = str(cfg.get("role_model", ""))
     pair_manifest = str(cfg.get("pair_model", ""))
     role_path = _resolve_optional_model_dir(role_manifest, expected_file="role_model.joblib")
@@ -297,6 +474,7 @@ def _write_model_card_summary(manifest: dict[str, object], results_dir: Path) ->
             "dataset": manifest["name"],
             "embedding_model_name": cfg.get("embedding_model", pc.ESMC_300M_MODEL_NAME),
             "embedding_model_revision": _prediction_embedding_revision(cfg, role_card=role_card, pair_card=pair_card),
+            "embedding_model_weight_sha256": embedding_runtime["model_weight_sha256"],
             "role_model_manifest": role_manifest,
             "role_model_path": _model_path_string(role_path),
             "role_model_checksum16": _checksum_model_file(role_path, "role_model.joblib"),
@@ -305,6 +483,7 @@ def _write_model_card_summary(manifest: dict[str, object], results_dir: Path) ->
             "role_model_classifier": _card_string(role_card, "classifier"),
             "role_embedding_model_name": _embedding_card_value(role_card, "model_name"),
             "role_embedding_model_revision": _embedding_card_value(role_card, "model_revision"),
+            "role_embedding_model_weight_sha256": _embedding_card_value(role_card, "model_weight_sha256"),
             "role_embedding_backend": _embedding_card_value(role_card, "embedding_backend"),
             "pair_model_manifest": pair_manifest,
             "pair_model_path": _model_path_string(pair_path),
@@ -314,6 +493,7 @@ def _write_model_card_summary(manifest: dict[str, object], results_dir: Path) ->
             "pair_model_type": _card_string(pair_card, "model_type"),
             "pair_embedding_model_name": _embedding_card_value(pair_card, "model_name"),
             "pair_embedding_model_revision": _embedding_card_value(pair_card, "model_revision"),
+            "pair_embedding_model_weight_sha256": _embedding_card_value(pair_card, "model_weight_sha256"),
             "pair_embedding_backend": _embedding_card_value(pair_card, "embedding_backend"),
             "density_prior_path": str(_model_file(pair_path, "density_prior.tsv")),
             "density_prior_checksum16": _checksum_model_file(pair_path, "density_prior.tsv"),
@@ -515,7 +695,11 @@ def _fast_distance_decay(
         coords = coords[keep]
         groups = groups[keep]
     dist = cdist(coords, coords)
-    bins = np.unique(np.quantile(dist[np.isfinite(dist)], np.linspace(0, 1, 6)))
+    nonself = ~np.eye(len(dist), dtype=bool)
+    finite_nonself = np.isfinite(dist) & nonself
+    if not finite_nonself.any():
+        return pd.DataFrame(columns=columns)
+    bins = np.unique(np.quantile(dist[finite_nonself], np.linspace(0, 1, 6)))
     if len(bins) < 2:
         return pd.DataFrame(columns=columns)
 
@@ -524,7 +708,9 @@ def _fast_distance_decay(
     eye = np.eye(len(group_levels), dtype=float)
     onehot = eye[codes]
     counts = np.bincount(codes, minlength=len(group_levels)).astype(float)
-    denominators = np.maximum(np.outer(counts, counts), 1.0)
+    denominators = np.outer(counts, counts)
+    np.fill_diagonal(denominators, counts * np.maximum(counts - 1.0, 0.0))
+    denominators = np.maximum(denominators, 1.0)
 
     genes = sorted(set(lr["ligand"].astype(str)).union(set(lr["receptor"].astype(str))))
     expr = _group_expression_means_for_genes(adata, genes, gene_id_key=gene_id_key).reindex(index=group_levels, fill_value=0.0)
@@ -536,7 +722,7 @@ def _fast_distance_decay(
 
     rows = []
     for left, right in zip(bins[:-1], bins[1:], strict=True):
-        in_bin = ((dist >= left) & (dist <= right)).astype(float)
+        in_bin = ((dist >= left) & (dist <= right) & nonself).astype(float)
         weights = (onehot.T @ (in_bin @ onehot)) / denominators
         scores = np.einsum("ij,ik,jk->k", weights, ligand_expr, receptor_expr, optimize=True) / max(weights.size, 1)
         rows.append(
@@ -835,11 +1021,16 @@ def _precomputed_kernel_matrices(
     for kernel in kernels:
         kernel_name = str(kernel)
         if kernel_name == "contact":
-            out[kernel_name] = (dist <= radius).astype(float)
+            matrix = (dist <= radius).astype(float)
         elif kernel_name == "exp":
-            out[kernel_name] = np.exp(-dist / sigma)
+            matrix = np.exp(-dist / sigma)
         else:
             raise ValueError("Distance kernels must be `contact` or `exp`.")
+        # A cell is not its own spatial neighbour.  Keeping the diagonal here
+        # made the memory-light path systematically inflate within-group
+        # weights relative to ``pyccc.spatial_validation``.
+        np.fill_diagonal(matrix, 0.0)
+        out[kernel_name] = matrix
     return out
 
 
@@ -852,7 +1043,9 @@ def _weight_tables_from_kernel_matrices(groups: Sequence[str], kernel_matrices: 
     eye = np.eye(len(levels), dtype=float)
     onehot = eye[codes]
     counts = np.bincount(codes, minlength=len(levels)).astype(float)
-    denominators = np.maximum(np.outer(counts, counts), 1.0)
+    denominators = np.outer(counts, counts)
+    np.fill_diagonal(denominators, counts * np.maximum(counts - 1.0, 0.0))
+    denominators = np.maximum(denominators, 1.0)
     tables = {}
     for kernel, matrix in kernel_matrices.items():
         weights = (onehot.T @ (matrix @ onehot)) / denominators

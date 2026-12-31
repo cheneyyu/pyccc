@@ -1,0 +1,39 @@
+<section class="intro">
+<div class="lead">
+<h1>Cell–cell <br>communication <br>in AnnData</h1>
+<p>Trace a signal between two cell populations to the ligand–receptor pairs behind its score.</p>
+<div class="actions"><a class="start" href="{{ pathto('quickstart') }}">Run the example <span>→</span></a>
+<a href="{{ pathto('installation') }}">Install pyCCC</a></div>
+</div>
+<figure class="mif" id="mif">
+{{ mif_art | safe }}
+<figcaption>
+<div class="switch" role="group" aria-label="Highlight a receptor complex" hidden>
+<button type="button" data-focus="all" aria-pressed="true">Both</button>
+<button type="button" data-focus="0" aria-pressed="false">CD74–CD44</button>
+<button type="button" data-focus="1" aria-pressed="false">CD74–CXCR4</button>
+</div>
+<span id="explain" aria-live="polite">Both receivers score 1.167. The larger contribution switches between complexes.</span>
+<small>Synthetic MIF example · Band width shows score contribution</small>
+</figcaption></figure>
+</section>
+<section id="guides" class="guide-strip">
+<h2>Analysis guides</h2>
+<div class="guide-grid">
+{% for doc, heading, desc in [
+('external_result_imports','Start with existing results','Bring in CellChat or LIANA tables and keep the original metric alongside every row.'),
+('comparisons_v3','Compare conditions','Follow a change in score across donors, expression scales and receiver populations.'),
+('sequence','Find candidate pairs','Use ESM C to rank protein pairs or BLASTP to find matches to known partners.'),
+('traceability','Inspect a plotted signal','Select an edge, bar or bubble and recover the rows that contributed to it.')] %}
+<a href="{{ pathto(doc) }}"><h3>{{ heading }} <span>→</span></h3><p>{{ desc }}</p></a>
+{% endfor %}
+</div>
+</section>
+<section class="homeplots">
+<div class="section-head"><h2>Plot gallery</h2><a href="{{ pathto('plotting_gallery') }}">All plots →</a></div>
+<div class="plot-grid">
+{% for art,heading in [('net_chord_gene','Ligand and receptor partners'),('bubble','Pairs across cell populations'),('spatial_network','Spatial neighborhoods')] %}
+<a href="{{ pathto('plotting_gallery') }}#{{ 'gallery-'+{'net_chord_gene':'chord','bubble':'bubble','spatial_network':'spatial'}[art] }}"><div><img loading="lazy" alt="{{ heading }}" src="{{ pathto('_static/plotting/plotting_'+art+'.png',1) }}"></div>{{ heading }} <span>→</span></a>
+{% endfor %}
+</div>
+</section>

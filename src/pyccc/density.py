@@ -75,26 +75,49 @@ def build_predicted_lr_table(
     max_pairs_per_ligand: int = 200,
     max_pairs_per_receptor: int = 200,
     allow_low_score_density_fill: bool = False,
+    selection_score_column: str = "auto",
     model_name: str = "universal_esmc300m_lgbm_pair_ranker_v0",
     model_version: str = "0",
     model_revision: str = "",
     feature_encoder: str = "pca128_absdiff_hadamard_v1",
     candidate_strategy: str = "role_expression_cross_product",
     name: str = "dbfree_predicted",
+    retain_scored_pairs: bool = True,
 ) -> CellChatDB:
-    """Select scored candidate pairs into a CellChatDB-compatible predicted LR table."""
+    """Select scored candidate pairs into a CellChatDB-compatible predicted LR table.
+
+    Set ``retain_scored_pairs=False`` for large production runs. The default
+    preserves the historical direct-call behavior, while the end-to-end
+    DB-free wrapper disables this potentially multi-gigabyte metadata copy.
+    """
 
     pairs = _canonical_scores(scored_pairs)
+    resolved_selection_score = _resolve_selection_score_column(pairs, selection_score_column)
+    pairs["selection_score"] = pd.to_numeric(pairs[resolved_selection_score], errors="coerce")
+    if not np.isfinite(pairs["selection_score"].to_numpy(dtype=float)).all():
+        raise ValueError(f"Selection score column `{resolved_selection_score}` must contain only finite values.")
     rho, density_meta = _resolve_density_prior(density_prior, species_hint=species_hint)
+    if not np.isfinite(rho) or not 0.0 < rho <= 1.0:
+        raise ValueError("Resolved LR density prior must be a finite value in (0, 1].")
+    if not np.isfinite(float(min_score)):
+        raise ValueError("`min_score` must be finite.")
+    for argument, value in {
+        "max_pairs": max_pairs,
+        "max_pairs_per_ligand": max_pairs_per_ligand,
+        "max_pairs_per_receptor": max_pairs_per_receptor,
+    }.items():
+        if int(value) < 1:
+            raise ValueError(f"`{argument}` must be at least 1.")
     ligand_count = pairs["ligand_gene"].nunique()
     receptor_count = pairs["receptor_gene"].nunique()
     candidate_pair_count = len(pairs)
     candidate_grid_size = max(ligand_count * receptor_count, 1)
     raw_target_pair_count = int(round(rho * candidate_grid_size))
     k_target = raw_target_pair_count
-    k_target = min(max_pairs, max(k_target, 1 if (pairs["model_score"] >= min_score).any() else 0))
-    eligible = pairs.copy() if allow_low_score_density_fill else pairs[pairs["model_score"] >= min_score].copy()
-    eligible = eligible.sort_values("model_score", ascending=False)
+    k_target = min(max_pairs, max(k_target, 1 if (pairs["selection_score"] >= min_score).any() else 0))
+    eligible = pairs if allow_low_score_density_fill else pairs[pairs["selection_score"] >= min_score]
+    if not eligible["selection_score"].is_monotonic_decreasing:
+        eligible = eligible.sort_values("selection_score", ascending=False)
     selected_rows = []
     ligand_degree: dict[str, int] = {}
     receptor_degree: dict[str, int] = {}
@@ -113,7 +136,12 @@ def build_predicted_lr_table(
         raise ValueError("No candidate LR pairs passed score and density filters.")
     selected = selected.reset_index(drop=True)
     selected["density_rank"] = np.arange(1, len(selected) + 1)
-    selected["confidence"] = selected.get("calibrated_probability", selected["model_score"]).astype(float)
+    selected["confidence"] = selected.get(
+        "calibrated_rank_score",
+        selected.get("calibrated_probability", selected["model_score"]),
+    ).astype(float)
+    if "calibrated_rank_score" not in selected.columns:
+        selected["calibrated_rank_score"] = selected.get("calibrated_probability", selected["model_score"])
     if "calibrated_probability" not in selected.columns:
         selected["calibrated_probability"] = selected["model_score"]
     candidate_strategy_values = (
@@ -129,6 +157,8 @@ def build_predicted_lr_table(
         global_warnings.append("density_target_not_reached")
     if "heuristic" in str(model_name):
         global_warnings.append("heuristic_pair_ranker")
+    if "calibrated_probability" in selected.columns:
+        global_warnings.append("calibrated_score_not_interaction_probability")
     warnings_out = _append_warning(selected.get("warning", pd.Series([""] * len(selected))), global_warnings)
     out = pd.DataFrame(
         {
@@ -140,7 +170,9 @@ def build_predicted_lr_table(
             "evidence_type": "embedding_link_prediction",
             "confidence": selected["confidence"].astype(float),
             "model_score": selected["model_score"].astype(float),
+            "selection_score": selected["selection_score"].astype(float),
             "calibrated_probability": selected["calibrated_probability"].astype(float),
+            "calibrated_rank_score": selected["calibrated_rank_score"].astype(float),
             "model_name": model_name,
             "model_version": model_version,
             "model_revision": model_revision,
@@ -178,7 +210,8 @@ def build_predicted_lr_table(
                 "achieved_density": float(len(out) / candidate_grid_size),
                 "density_delta": float(len(out) / candidate_grid_size - rho),
                 "density_ratio": float((len(out) / candidate_grid_size) / rho) if rho > 0 else np.nan,
-                "score_threshold": float(out["model_score"].min()),
+                "score_threshold": float(out["selection_score"].min()),
+                "selection_score_column": resolved_selection_score,
                 "min_score": min_score,
                 "max_pairs": max_pairs,
                 "max_pairs_per_ligand": max_pairs_per_ligand,
@@ -188,7 +221,9 @@ def build_predicted_lr_table(
             }
         ]
     )
-    metadata = {"prediction_summary": summary, "scored_pairs": pairs.copy()}
+    metadata = {"prediction_summary": summary}
+    if retain_scored_pairs:
+        metadata["scored_pairs"] = pairs.copy()
     if roles is not None:
         metadata["roles"] = roles.copy()
     return CellChatDB(out, name=name, metadata=metadata)
@@ -291,7 +326,7 @@ def _prediction_summary_frame(predicted_db: CellChatDB | pd.DataFrame | dict[str
 
 
 def _canonical_scores(scored_pairs: pd.DataFrame) -> pd.DataFrame:
-    pairs = scored_pairs.copy()
+    pairs = scored_pairs.copy(deep=False)
     for canonical, aliases in {"ligand_gene": ("ligand_gene", "ligand"), "receptor_gene": ("receptor_gene", "receptor")}.items():
         if canonical not in pairs.columns:
             for alias in aliases:
@@ -308,6 +343,17 @@ def _canonical_scores(scored_pairs: pd.DataFrame) -> pd.DataFrame:
         raise ValueError(f"Scored pairs are missing required columns: {missing}")
     pairs["model_score"] = pairs["model_score"].astype(float)
     return pairs
+
+
+def _resolve_selection_score_column(pairs: pd.DataFrame, requested: str) -> str:
+    value = str(requested).strip()
+    if not value:
+        raise ValueError("`selection_score_column` must be a non-empty column name or 'auto'.")
+    if value == "auto":
+        return "calibrated_rank_score" if "calibrated_rank_score" in pairs else "model_score"
+    if value not in pairs:
+        raise ValueError(f"Selection score column `{value}` is not present in the scored pair table.")
+    return value
 
 
 def _resolve_density_prior(density_prior: pd.DataFrame | float | str, *, species_hint: str) -> tuple[float, dict[str, object]]:

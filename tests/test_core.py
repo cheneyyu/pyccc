@@ -65,6 +65,89 @@ def test_compute_communication_and_network():
     assert "TGFb" in set(res.pathway_summary()["pathway"])
 
 
+def test_lr_prior_is_preserved_and_fused_with_expression_score():
+    adata = AnnData(
+        np.array(
+            [
+                [4.0, 0.0, 4.0, 0.0],
+                [4.0, 0.0, 4.0, 0.0],
+                [0.0, 4.0, 0.0, 4.0],
+                [0.0, 4.0, 0.0, 4.0],
+            ]
+        ),
+        obs=pd.DataFrame({"cell_type": ["A", "A", "B", "B"]}),
+        var=pd.DataFrame(index=["L1", "R1", "L2", "R2"]),
+    )
+    lr = pd.DataFrame(
+        {
+            "ligand": ["L1", "L2"],
+            "receptor": ["R1", "R2"],
+            "pathway": ["p", "p"],
+            "model_score": [0.2, 0.8],
+            "density_rank": [2, 1],
+        }
+    )
+
+    result = pc.compute_communication(
+        adata,
+        "cell_type",
+        lr,
+        min_pct=0.0,
+        aggregate="mean",
+        lr_score_column="model_score",
+        n_permutations=5,
+        random_state=4,
+    )
+    edges = result.interactions.query("source == 'A' and target == 'B'").set_index("ligand")
+
+    assert {"model_score", "density_rank", "expression_score", "lr_prior_score", "communication_score"}.issubset(edges.columns)
+    assert edges.loc["L2", "communication_score"] == pytest.approx(4 * edges.loc["L1", "communication_score"])
+    assert np.allclose(edges["prob"], edges["communication_score"])
+    assert edges["qvalue"].notna().all()
+    assert set(edges["inference_status"]) == {"tested"}
+    assert result.metadata["score_semantics"] == "expression_times_lr_prior"
+
+
+def test_permutations_can_be_blocked_within_samples():
+    adata = make_adata()
+    lr = pd.DataFrame(
+        {"ligand": ["TGFB1"], "receptor": ["TGFBR1"], "pathway": ["TGFb"]}
+    )
+
+    first = pc.compute_communication(
+        adata,
+        "cell_type",
+        lr,
+        min_pct=0.0,
+        aggregate="mean",
+        n_permutations=4,
+        permutation_block_key="condition",
+        random_state=7,
+    )
+    second = pc.compute_communication(
+        adata,
+        "cell_type",
+        lr,
+        min_pct=0.0,
+        aggregate="mean",
+        n_permutations=4,
+        permutation_block_key="condition",
+        random_state=7,
+    )
+
+    assert first.metadata["permutation_block_key"] == "condition"
+    assert first.interactions["pvalue"].tolist() == second.interactions["pvalue"].tolist()
+    with pytest.raises(ValueError, match="within-block label-permutation null"):
+        pc.compute_communication(
+            adata,
+            "cell_type",
+            lr,
+            min_pct=0.0,
+            n_permutations=2,
+            permutation_block_key="cell_type",
+        )
+
+
 def test_cellchatdb_object_conversion_expands_complexes():
     obj = {
         "interaction": pd.DataFrame(
@@ -921,6 +1004,21 @@ def test_zero_and_empty_plots_smoke():
     assert cp.net_chord_gene(no_edges) is not None
 
 
+def test_score_only_result_does_not_claim_significant_edges():
+    result = pc.compute_communication(
+        make_adata(),
+        "cell_type",
+        pc.toy_lr_table(),
+        min_pct=0.0,
+        n_permutations=0,
+    )
+
+    assert result.interactions["inference_status"].eq("score_only").all()
+    assert result.interactions["pvalue"].isna().all()
+    assert result.interactions["qvalue"].isna().all()
+    assert result.significant().empty
+
+
 def test_spatial_network_smoke():
     adata = make_adata()
     adata.obsm["spatial"] = np.array([[0, 0], [0.2, 0.1], [1, 0], [1.2, 0.1], [0.5, 1], [0.7, 1.1]], dtype=float)
@@ -950,8 +1048,10 @@ def test_liana_conversion():
         }
     )
     res = pc.from_liana_results(tbl, groupby="cell_type")
-    assert res.lr_name == "liana"
-    assert res.interactions.loc[0, "prob"] > 0
+    assert res.lr_name == "LIANA+:unknown"
+    assert res.interactions.loc[0, "score"] == 0.5
+    assert not bool(res.interactions.loc[0, "higher_is_better"])
+    assert "prob" not in res.interactions
 
 
 def test_communication_patterns():

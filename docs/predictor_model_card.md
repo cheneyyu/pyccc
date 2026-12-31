@@ -1,103 +1,178 @@
-# Predictor Model Card Template
+# Model scope and evaluation
 
-Each trained LR predictor should write `model_card.json` and `model_card.md`.
-The model card must include:
+The bundled v1 models predict protein localization and rank candidate
+ligand–receptor pairs in animals. Use the [sequence guide](sequence.md)
+to choose a workflow. For the evidence behind a rank, check the held-out
+species, resources and protein families in the model card.
 
-- model name, version, and revision,
-- ESMC model name, revision, backend, and pooling,
-- training resources and dates,
-- species and clades included,
-- positive label rules,
-- pseudo-negative sampling rules,
-- feature encoder,
-- density prior computation,
-- validation splits,
-- PR-AUC, top-K precision, top-K recall, and top-K enrichment,
-- calibration method or rank-thresholding caveat,
-- intended use,
-- out-of-scope use,
-- known failure modes.
+Each model directory contains a `model_card.json` and tables of evaluation
+metrics. Both v1 models passed their specified thresholds. At runtime,
+pyCCC also checks the animal domain, ESM C weights and density prior.
+The v0 models remain available for historical comparisons and do not
+meet the current thresholds.
 
-The scaffolded trainer writes minimal cards for the intended production stack:
-ESMC-300M embeddings, LightGBM protein role classifiers, a LightGBM pair
-ranker, and a clade-aware density prior.
+## Bundled animal v1 snapshot
+
+The package ships `animal_esmc300m_localization_v1` and
+`animal_esmc300m_pair_ranker_v1`. Both use ESMC snapshot
+`7f10b20ae75017b2dbc884070e03434515709a8d` with weight SHA256
+`323dff9fbf3fef297a74f4f18b6528e6f2e599b0bcf72b6927516804015becea`.
+The localization card passes 4 task/split gates. The pair card passes 5
+protocol gates plus 36 split/baseline gates; macro PR-AUC is 0.647
+(leave-species), 0.595 (leave-resource), and 0.339 (leave-family), with a
+minimum foldwise PR-AUC gain of 0.060 over all required baselines. Its animal
+density prior is 0.0045623. These are ranking diagnostics under sampled
+pseudo-negatives, not biochemical interaction probabilities.
+
+## Common required fields
+
+A model card must identify:
+
+- model name, schema/model version, classifier, feature encoder, and parameters;
+- ESMC model name, requested/resolved revision, backend, pooling, embedding
+  dimension, and truncation policy;
+- species-scoped entity key `(species, gene_id)` and, for LR models,
+  `(species, ligand_gene, receptor_gene)`;
+- training resource versions, input checksums, species, clades, and dates;
+- label provenance, unknown-label policy, and prohibited label sources;
+- external validation splits and every fold's train/test counts;
+- baseline definitions, thresholds, fold metrics, and failed/skipped reasons;
+- intended use, out-of-scope use, known failure modes, and score semantics;
+- `artifact_status` and `quality_gate_passed` as machine-readable release
+  decisions.
+
+Missing or skipped required folds are failures, not neutral evidence.
+
+## Localization v1 card
+
+Localization v1 predicts sequence-derived secreted and
+cell-surface/plasma-membrane scores. Its labels must come from explicit external
+localization evidence. LR endpoint membership, CellChatDB membership,
+`ligand_like`, and `receptor_like` are forbidden supervision sources. Absence of
+an annotation is unknown, never a negative.
+
+The card must report:
+
+- `role_label_source = independent_localization_evidence`;
+- `localization_labels_independent = true`;
+- `lr_endpoint_labels_used = false`;
+- `unknown_labels_are_negatives = false`;
+- usable leave-species and MMseqs leave-family folds for each task;
+- macro and worst-fold PR-AUC deltas against class-prevalence,
+  nearest-centroid, embedding-norm, and random baselines;
+- explicit task definitions distinguishing plasma/cell-surface membrane from
+  generic organelle membranes.
+
+A passing run writes `protein_localization_v1.joblib` and the runtime-compatible
+`role_model.joblib`. A rejected run retains the card and audit tables but does
+not emit a runtime model.
 
 ```bash
-uv run --extra predict python scripts/train_role_classifier.py \
-  --training-lr data/lr_training/training_interactions.tsv \
-  --embeddings data/lr_training/training_embeddings.tsv \
-  --output-dir models/universal_esmc300m_lgbm_role_classifiers_v0 \
-  --model lightgbm \
-  --validation-fraction 0.25
-
-uv run --extra predict python scripts/train_lr_predictor.py \
-  --training-lr normalized_lr.tsv \
-  --embeddings embeddings.tsv \
-  --output-dir models/universal_esmc300m_lgbm_pair_ranker_v0 \
-  --model lightgbm \
-  --density-groupby clade \
-  --negative-ratio 5 \
-  --easy-negative-fraction 0.05 \
-  --excluded-homology-radius family_pair \
-  --negative-repeats 3
+uv run --extra predict python scripts/train_protein_localization_v1.py \
+  --annotations data/lr_training_v1/localization_labels.tsv \
+  --embeddings data/lr_training_v1/animal_v1_localization_embeddings_esmc300m.tsv \
+  --families data/lr_training_v1/animal_v1_homology_families_mmseqs.tsv \
+  --output-dir models/animal_esmc300m_localization_v1
 ```
 
-Before advertising a DB-free predictor beyond demos, require leave-species-out
-performance above expression/role-only baselines, top-K precision and
-top-K enrichment above density-matched random controls, useful top-K recall,
-and honest calibration or rank-threshold reporting.
+`attach_localization_scores_to_lr_v1.py` accepts only a validated localization
+card/model, scores every species-scoped LR endpoint, and records independent
+label attestation plus model/card/input fingerprints. It defines
+`ligand_role_score` as the maximum secreted/surface ligand score and
+`receptor_role_score` as the receptor surface score; pair preflight verifies
+these semantics and provenance.
 
-Current generated cards include a machine-readable `validation_report` with a
-random stratified split plus leakage-aware leave-species, leave-resource, and
-leave-family folds when those metadata are available. Leave-clade folds are
-also reported when a `clade` column is present and the split is requested.
-Unusable folds are kept in the report with a skip reason.
+MMseqs families are operational leakage groups with versioned clustering
+parameters. They are not asserted orthology or functional equivalence.
 
-Role classifier cards include one-vs-rest counts, role prevalence, ESMC
-embedding model/backend metadata, stratified holdout PR-AUC/ROC-AUC/top-K
-precision when enough labels are available, and a prevalence PR-AUC baseline.
-Small or single-class roles are explicitly marked as skipped.
+## Pair-ranker v1 card
 
-Generated cards also record:
+Pair-ranker v1 requires species-scoped identities and complete operational
+homology families. It creates positive folds before pseudo-negative sampling.
+Pseudo-negatives are regenerated within each fold without replacement; all
+known species-scoped positives and all known positive family pairs are used as
+rejection-only blacklists.
 
-- `final_model_training = all_pairs_after_validation`,
-- `validation_feature_encoder_fit = train_split_only`,
-- training resources, species/clades included, positive-label and
-  pseudo-negative counts by species,
-- ESMC embedding model name/revision/backend/pooling and final pair-model
-  parameters,
-- calibration method and calibration metrics,
-- Brier score and 10-bin expected calibration error when calibration is usable.
-- baseline PR-AUC and top-K ranker comparisons for degree prior, embedding
-  cosine, family-pair transfer, expression-only, role-only,
-  density-matched random, and random scores. Top-K ranker comparisons include
-  precision, recall, and enrichment at K = 100, 500, 1000, and 5000.
-- held-out ligand/receptor-family failure case summaries, highlighting
-  high-scoring pseudo-negatives and low-scoring positives by family pair when
-  family or homology-cluster labels are available.
-- PU pseudo-negative sampling counts by species, degree-matching metadata,
-  easy-negative counts, `positive_resource_blacklist_for_fold`, and the
-  configured homolog-near exclusion rule. The v0 homology exclusion uses
-  ligand/receptor family or homology-cluster labels when available; it does
-  not infer new sequence homology clusters.
-- repeated PU negative-sampling validation summaries with PR-AUC/ROC-AUC
-  mean, standard deviation, and variance by split when `negative_repeats > 1`.
-- `density_prior.tsv` next to the serialized LightGBM pair ranker, so
-  DB-free prediction can apply a clade-aware density prior with
-  `density_prior="auto"`.
-- a capped reference index of curated positive LR pairs, used only to annotate
-  predicted pairs with nearest-reference provenance.
+The card and audit tables must record:
 
-Use `pc.evaluate_lr_model_quality_gates(...)` to turn the model card into a
-check table. It reports model PR-AUC, baseline PR-AUC, optional top-K precision
-deltas, pass/fail, and the reason for every requested split/baseline pair.
-After building a predicted LR table, use
-`pc.evaluate_predicted_lr_density_prior(...)` to check whether the selected edge
-density remains close to the clade-aware prior recorded in the prediction
-summary.
+- leave-species, leave-resource, and endpoint-family-partition folds;
+- exclusion of cross-partition positive edges from both family-fold train and
+  test, with their count retained in the full-positive denominator;
+- fold-local negative counts, degree matching, collision checks, and train/test
+  identity disjointness;
+- usable resource-exclusive positives and a same-clade resource comparator;
+- family-fold size/balance gates and all protocol failures;
+- comparisons against degree prior, embedding cosine, expression-only,
+  independently supervised role-only, density-matched random, and random
+  baselines;
+- PR-AUC and top-K ranking summaries plus family-specific failure cases;
+- leave-species out-of-fold calibration method and diagnostics;
+- `density_prior.tsv` provenance and a capped nearest-reference index used only
+  for interpretation.
 
-`family_pair_transfer` is a conservative orthology-transfer proxy: if
-`ligand_family` and `receptor_family` or homology-cluster labels are present,
-it scores a held-out pair when that ligand-family plus receptor-family
-combination appears as a positive in the training split. It does not infer new
-orthology mappings.
+A validated pair card identifies the runtime stack as
+`esmc300m_independent_localization_lgbm_pair_ranker_clade_density_v1`; runtime
+metadata propagates the card value rather than assigning v1 semantics to legacy
+or fixture artifacts.
+
+```bash
+uv run --extra predict python scripts/train_lr_pair_ranker_v1.py \
+  --training-lr data/lr_training_v1/animal_v1_training_interactions_with_localization.tsv \
+  --embeddings data/lr_training_v1/animal_v1_embeddings_esmc300m.tsv \
+  --families data/lr_training_v1/animal_v1_homology_families_mmseqs.tsv \
+  --output-dir models/animal_esmc300m_pair_ranker_v1
+```
+
+Preflight distinguishes `engineering_protocol_ready` from
+`scientific_release_ready` (also exposed as the compatibility key
+`strict_v1_ready`). The former means code can instantiate the requested folds;
+only the latter permits a release-directed training run. Resource/clade
+confounding, inadequate resource-exclusive positives, endpoint-derived role
+scores, or unusable family folds fail the scientific gate.
+
+## Score semantics
+
+`model_score` is the raw pair-ranker output. `calibrated_rank_score` is an
+out-of-fold calibration against the sampled pseudo-negative distribution.
+`calibrated_probability` is a deprecated compatibility alias. None of these is
+an estimate of biochemical binding probability or target-species interaction
+prevalence.
+
+Predicted LR-table selection defaults to `calibrated_rank_score` and falls back
+to `model_score` only when necessary. The selected table exposes
+`selection_score`, and `prediction_summary.selection_score_column` records the
+resolved source. Thresholding and sorting use this ranking scale; the name does
+not turn it into a probability.
+
+DB-free CCC then combines the fixed LR prior with expression:
+
+```text
+communication_score = expression_score * lr_prior_score ** lr_score_power
+```
+
+The compatibility `prob` column equals this combined score when an LR prior is
+used. It remains a score. Permutation p/q-values test group-label expression
+structure conditional on the fixed prior, not biochemical LR truth.
+
+## Programmatic and artifact acceptance
+
+`pc.evaluate_lr_model_quality_gates(...)` expands each requested
+split/baseline pair into a pass/fail table. Density selection should also be
+checked with `pc.evaluate_predicted_lr_density_prior(...)`.
+
+The repository-level acceptance checker additionally requires validated role
+and pair artifact status, an explicit pair `quality_gate_passed = true`, and
+matching current checksums for:
+
+- `role_model.joblib`;
+- the role `model_card.json`;
+- `lr_link_model.joblib`;
+- the pair `model_card.json`;
+- `density_prior.tsv`.
+
+It recomputes the SHA-256 prefixes instead of accepting nonempty checksum
+fields. Use `--report-out` to audit current artifacts without overwriting a
+historical report.
+
+See {doc}`dbfree_v1_training` for the end-to-end data, family, localization,
+training, and release workflow.

@@ -1,5 +1,14 @@
 # API reference
 
+Use `import pyccc as pc` for scoring, comparison and sequence workflows.
+For figures, import `pyccc.plotting`, `pyccc.ggplot` or `pyccc.interactive`.
+The [gallery](plotting_gallery.md) pairs each plot with its calling code.
+
+```{contents} On this page
+:local:
+:depth: 1
+```
+
 ## Top-level API
 
 ```{eval-rst}
@@ -13,12 +22,39 @@
 ```{eval-rst}
 .. automodule:: pyccc.analysis
    :members:
+
+.. automodule:: pyccc.patterns
+   :members:
+
+.. automodule:: pyccc.expression
+   :members:
+
+.. automodule:: pyccc.importers
+   :members:
+
+.. automodule:: pyccc.derived_trace
+   :members:
 ```
 
 ## Differential Analysis
 
 ```{eval-rst}
 .. automodule:: pyccc.diff
+   :members:
+
+.. automodule:: pyccc.scaling
+   :members:
+
+.. automodule:: pyccc.donors
+   :members:
+
+.. automodule:: pyccc.direction
+   :members:
+
+.. automodule:: pyccc.receivers
+   :members:
+
+.. automodule:: pyccc.interface_prior
    :members:
 ```
 
@@ -38,7 +74,16 @@
 ## DB-Free Prediction
 
 ```{eval-rst}
+.. automodule:: pyccc.dbfree_candidates
+   :members:
+
 .. automodule:: pyccc.sequence
+   :members:
+
+.. automodule:: pyccc.lr_alignment
+   :members:
+
+.. automodule:: pyccc.lr_metric_workflow
    :members:
 
 .. automodule:: pyccc.embeddings
@@ -63,6 +108,9 @@
 ## Matplotlib Plotting
 
 ```{eval-rst}
+.. automodule:: pyccc.render_trace
+   :members:
+
 .. automodule:: pyccc.plotting
    :members:
 ```

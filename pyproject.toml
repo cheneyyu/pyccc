@@ -1,12 +1,12 @@
 [project]
 name = "pyccc"
-version = "0.1.0"
-description = "AnnData-native, CellChat-compatible CCC with faster regular-mode scaling and DB-free LR prediction."
+version = "1.0.0"
+description = "Traceable cell-cell communication analysis and visualization for AnnData workflows."
 readme = "README.md"
 requires-python = ">=3.10"
 authors = [{ name = "pyccc contributors" }]
 license = { file = "LICENSE" }
-keywords = ["single-cell", "cell-cell communication", "CellChat", "AnnData", "Scanpy"]
+keywords = ["single-cell", "cell-cell communication", "CellChat", "AnnData", "Scanpy", "visualization", "traceability"]
 classifiers = [
     "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3",
@@ -79,9 +79,65 @@ exclude = [
     "/goal.md",
     "/results",
     "/scripts/make_publication_figure.py",
+    # Training diagnostics remain in the repository/model release directory,
+    # but the runtime package keeps one localization binary and no OOF rows.
+    "/src/pyccc/models/animal_esmc300m_localization_v1/protein_localization_v1.joblib",
+    "/src/pyccc/models/animal_esmc300m_pair_ranker_v1/oof_calibration.tsv",
 ]
 
 [tool.hatch.build.targets.sdist]
+include = [
+    "/.github/**",
+    "/CITATION.cff",
+    "/CHANGELOG.md",
+    "/.readthedocs.yaml",
+    "/LICENSE",
+    "/README.md",
+    "/pyproject.toml",
+    "/uv.lock",
+    "/configs/dbfree_validation/*.yaml",
+    "/docs/*.md",
+    "/docs/conf.py",
+    "/docs/_static/**",
+    "/docs/_templates/**",
+    "/docs/figures/**",
+    "/examples/*.py",
+    "/inst/r/*.R",
+    "/scripts/assemble_dbfree_v1_animal_corpus.py",
+    "/scripts/analyze_derived_trace_views_round3.py",
+    "/scripts/audit_esmc_embedding_revision.py",
+    "/scripts/attach_localization_scores_to_lr_v1.py",
+    "/scripts/build_docs_artwork.*",
+    "/scripts/build_lr_homology_families.py",
+    "/scripts/build_lr_training_table.py",
+    "/scripts/check_dbfree_validation_acceptance.py",
+    "/scripts/check_esmc_lora_prefix_equivalence.py",
+    "/scripts/dbfree_validation_utils.py",
+    "/scripts/download_dbfree_validation_data.py",
+    "/scripts/embed_proteome_esmc.py",
+    "/scripts/embed_proteome_esmc_lora.py",
+    "/scripts/generate_plotting_gallery.py",
+    "/scripts/make_dbfree_spatial_validation_figure.py",
+    "/scripts/normalize_lr_resource.py",
+    "/scripts/prepare_dbfree_lr_resources.py",
+    "/scripts/prepare_dbfree_training_proteomes.py",
+    "/scripts/prepare_dbfree_v1_training_data.py",
+    "/scripts/prepare_dbfree_validation_data.py",
+    "/scripts/prepare_target_proteome.py",
+    "/scripts/prepare_uniprot_localization_labels.py",
+    "/scripts/run_dbfree_spatial_validation.py",
+    "/scripts/run_human_esmc_lora_formal.py",
+    "/scripts/run_human_esmc_lora_remote_multigpu.py",
+    "/scripts/summarize_human_esmc_lora.py",
+    "/scripts/subset_dbfree_training_proteins.py",
+    "/scripts/train_lr_predictor.py",
+    "/scripts/train_lr_pair_ranker_v1.py",
+    "/scripts/train_human_esmc_lora.py",
+    "/scripts/train_protein_localization_v1.py",
+    "/scripts/train_role_classifier.py",
+    "/src/**",
+    "/tests/*.py",
+]
 exclude = [
     "/.venv/**",
     "/.uv-cache/**",
@@ -94,6 +150,8 @@ exclude = [
     "/goal.md",
     "/results/**",
     "/scripts/make_publication_figure.py",
+    "/src/pyccc/models/animal_esmc300m_localization_v1/protein_localization_v1.joblib",
+    "/src/pyccc/models/animal_esmc300m_pair_ranker_v1/oof_calibration.tsv",
 ]
 
 [tool.hatch.build.targets.wheel]

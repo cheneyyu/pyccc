@@ -1,5 +1,11 @@
 # pyccc LR Link Predictor Model Card
 
+> Legacy reproducibility artifact: species-scoped retraining is required.
+> The required leave-resource gate is below the embedding-cosine baseline and
+> leave-family validation is unavailable. Legacy calibration metrics were not
+> evaluated on an independent calibration holdout and are rank diagnostics,
+> not interaction probabilities.
+
 - Model type: `lightgbm`
 - Feature encoder: `pca128_absdiff_hadamard_v1`
 - Final model training: `all_pairs_after_validation`

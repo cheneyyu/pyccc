@@ -1,5 +1,11 @@
 {
   "model_name": "universal_esmc300m_lgbm_pair_ranker_v0",
+  "artifact_status": "legacy_retraining_required",
+  "entity_key": ["gene_id"],
+  "quality_gate_passed": false,
+  "quality_gate_reason": "leave_resource_out is below embedding_cosine and leave_family_out is unavailable",
+  "calibration_target": "legacy sampled pseudo-negative rank score; not an interaction probability",
+  "calibration_metrics_validated_independently": false,
   "model_stack": "esmc300m_lgbm_role_classifiers_lgbm_pair_ranker_clade_density_v0",
   "model_type": "lightgbm",
   "feature_encoder": "pca128_absdiff_hadamard_v1",

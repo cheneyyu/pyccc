@@ -1,36 +1,42 @@
-# Real-Data DB-Free Spatial Validation
+# Spatial enrichment of sequence-ranked pairs
 
-This workflow validates DB-free target-species CCC on real special-species
-spatial transcriptomics. It does not retrain the DB-free predictor. It produces
-local source tables and a documentation summary figure from ARTISTA axolotl and
-SOTA soybean spatial sections.
+The [spatial analysis](spatial_validation.md) tests whether the pairs that
+rank highly from protein sequences connect nearby cells more often than
+expected. It compares their scores with matched random pairs and simpler
+rankings. Tissue proximity alone cannot establish binding.
 
-The conservative claim is:
+## Animal v1 in an axolotl brain section
 
-> DB-free LR candidates from ESMC-300M embedding, LightGBM protein role
-> classifiers, a LightGBM pair ranker, and a clade-aware density prior are
-> spatially enriched against matched-random, coordinate, cell-type, and
-> score-permutation null models in non-standard species where a curated
-> target-species LR database is not used.
+The Stage44 section from ARTISTA contains 1,477 cells or bins in nine groups.
+The workflow matched 81.9% of expression genes to protein sequences, embedded
+10,723 proteins and ranked two million candidate pairs. The animal density
+prior selected 39,532 pairs. The run passed all 24 checks on model files,
+checksums and embedding weights.
 
-Predicted LR edges are computational candidates, not validated biochemical
-binding events.
+With 20 permutations, the v1 ranking exceeded the strongest of three
+baselines (protein role, embedding similarity or expression alone) in 2 of
+18 comparisons across kernels, null models and list sizes. The median
+difference in enrichment z-score was −1.17. The highest z-score against
+matched random pairs was 0.60. This single section provides little evidence
+of a consistent advantage. The full protocol calls for 1,000 permutations
+in each of three sections (`Control_Juv`, `5DPI_1` and `30DPI`).
 
-## Current Real-Data Snapshot
+## Earlier v0 analyses in axolotl and soybean
 
-The current documentation figure was generated from ARTISTA axolotl
+The figure below uses the v0 models on ARTISTA axolotl
 `Control_Juv`, `5DPI_1`, and `30DPI` sections plus SOTA soybean `SAM` and
 `Leaf` sections. Final top-K enrichment uses `exp` kernel,
 `model_weighted_spatial_ccc_score`, `matched_random_lr` null rows, random seed
 0, and 1000 permutations.
 
-![DB-free spatial validation main figure](figures/dbfree_spatial_validation_main.png)
+These results apply only to v0. The soybean example does not establish
+support for plants in the animal v1 model.
 
-Generated source tables are intentionally kept under ignored
-`results/dbfree_validation/` because they are reproducible from the manifests
-and scripts and are too draft-like for the package repository.
+![Spatial enrichment for axolotl and soybean sections using v0](figures/dbfree_spatial_validation_main.png)
 
-ARTISTA passes the main spatial gate in all three required sections:
+The scripts below write the source tables to `results/dbfree_validation/`.
+In all three axolotl sections the top-ranked pairs were spatially enriched
+relative to matched random pairs.
 
 | Section | Top-K | Enrichment z | Empirical p |
 | --- | ---: | ---: | ---: |
@@ -41,8 +47,8 @@ ARTISTA passes the main spatial gate in all three required sections:
 | 30DPI | 500 | 7.10 | 0.000999 |
 | 30DPI | 1000 | 4.30 | 0.001998 |
 
-SOTA is framed as cross-kingdom feasibility. `SAM` is positive, while `Leaf`
-is a negative section under the same gate:
+In soybean, the same analysis showed enrichment in the shoot apical
+meristem (`SAM`) but no enrichment in the leaf.
 
 | Section | Top-K | Enrichment z | Empirical p |
 | --- | ---: | ---: | ---: |
@@ -51,17 +57,13 @@ is a negative section under the same gate:
 | Leaf | 500 | -2.12 | 0.994006 |
 | Leaf | 1000 | -2.75 | 0.999001 |
 
-Expression-only ranking is included as a deliberately strong non-sequence
-baseline and can be highly spatially enriched because it favors broadly
-co-expressed genes. The DB-free claim should therefore not be overstated as
-biochemical validation or as dominance over every expression-driven baseline.
-The supported claim is that target-species DB-free candidate LR tables are
-spatially plausible against controlled nulls and outperform sequence-only and
-role-only controls in the ARTISTA primary analysis.
+Expression alone can favor broadly co-expressed genes and yield strong
+spatial enrichment. Comparing against this baseline helps separate the
+effect of sequence ranking from the distribution of gene expression.
 
-## Data Sources
+## Data sources
 
-The committed manifests are the single source of truth:
+The two configuration files specify the sections and protein sources.
 
 - `configs/dbfree_validation/artista_axolotl.yaml`
 - `configs/dbfree_validation/sota_soybean.yaml`
@@ -87,14 +89,16 @@ to genes present in the prepared spatial sections, avoiding unnecessary
 ESMC-300M embedding of proteins that cannot enter the CCC analysis.
 
 `prediction.role_model` and `prediction.pair_model` may be bundled model
-directory names such as `animal_esmc300m_lgbm_pair_ranker_v0` or
-`universal_esmc300m_lgbm_pair_ranker_v0`. The validation runner and acceptance
+directory names such as `animal_esmc300m_localization_v1` and
+`animal_esmc300m_pair_ranker_v1`. Explicit v0 aliases remain available only for
+historical reproduction. The validation runner and acceptance
 checker resolve those names through `pyccc.model_resources`, so the same
 manifests work from a source checkout or a pip-from-git install. Pass explicit
 filesystem paths only when replacing the bundled models. `prediction` also
-records the ESMC model name and revision used at inference time; the committed
-manifests use `embedding_model = biohub/esmc-300m-2024-12` and
-`embedding_revision = main`.
+records the ESMC model name and revision used at inference time. The ARTISTA v1
+manifest pins immutable snapshot
+`7f10b20ae75017b2dbc884070e03434515709a8d`; the SOTA manifest retains `main`
+only as part of its historical v0, non-release workflow.
 
 ## Reproduce
 
@@ -156,6 +160,13 @@ uv run python scripts/check_dbfree_validation_acceptance.py \
   --manifest configs/dbfree_validation/sota_soybean.yaml \
   --results-dir results/dbfree_validation
 ```
+
+The runner records a `prediction_stage_manifest.json` fingerprint. It refuses
+to reuse a stale or unverified default `predicted_lr.tsv`; use
+`--force-predict` after changing any prepared section, target FASTA, model, or
+prediction parameter. Passing `--predicted-lr` is an explicit external-table
+override. The legacy `--accept-unverified-predicted-lr` escape hatch must not
+be used for a final acceptance run.
 
 For CI or local smoke tests, add `--smoke-only` and use a small
 `--n-permutations` value. The `--top-k-only` mode computes observed LR
@@ -227,6 +238,12 @@ Final figure tables must not contain fixture warnings such as
 
 ## Acceptance Gates
 
+`prediction.quality_gates` declares required grouped splits, baselines, and the
+minimum PR-AUC delta. `pair_model_quality_gates_pass` is false if any required
+split is missing/skipped or the model fails to beat any required baseline.
+This gate is evaluated separately from file/checksum completeness and from the
+downstream spatial endpoints.
+
 For ARTISTA, a full validation run requires at least two of three selected main
 sections to have top-500 or top-1000 DB-free enrichment z-score at least 2,
 empirical p-value at most 0.05 against matched random LR, and improvement over
@@ -255,8 +272,8 @@ enrichment z-score, empirical p-value, seed, and permutation count. It also
 requires distance-decay rows for DB-free, matched-random, and score-shuffled
 controls, plus paired section-level delta summaries with bootstrap intervals.
 
-`validation_model_card.tsv` must include non-empty embedding model name and
-revision, resolved role and pair model paths, model and density-prior
+`validation_model_card.tsv` must include non-empty embedding model name,
+revision, and actual weight SHA-256, resolved role and pair model paths, model and density-prior
 checksums, training resources, species/clades included in training, validation
 split summary, and negative sampling strategy.
 
@@ -265,5 +282,7 @@ data, sequence, model, spatial, figure, and reproducibility gates pass. This is
 expected during smoke tests before real target proteomes and trained models are
 available. Download manifests must record source URLs, local paths, byte sizes,
 SHA-256 checksums, status, and timestamps for required h5ad files and target
-proteomes. The source-table tarball and figure legend are checked for the
-minimum provenance/caveat content needed to reproduce the figure.
+proteomes. The figure legend is checked for the minimum caveat content, and
+every required member of the source-table tarball must be byte-identical to the
+current result table. A historical archive with the same member names cannot
+satisfy a newer model/result release.

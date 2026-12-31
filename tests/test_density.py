@@ -69,3 +69,25 @@ def test_density_prior_table_falls_back_to_median_when_clade_is_unmatched():
     assert summary.loc[0, "selected_pair_count"] == 4
     assert summary.loc[0, "density_source_species"] == "human;mouse;rice"
     assert summary.loc[0, "density_source_resources"] == "CellChatDB;OmniPath;PlantCellChat"
+
+
+def test_density_selection_prefers_calibrated_rank_score_over_raw_model_score():
+    scores = pd.DataFrame(
+        {
+            "ligand_gene": ["L_raw", "L_cal"],
+            "receptor_gene": ["R", "R"],
+            "model_score": [0.99, 0.10],
+            "calibrated_rank_score": [0.20, 0.90],
+        }
+    )
+
+    db = pc.build_predicted_lr_table(
+        scores,
+        density_prior=0.5,
+        min_score=0.5,
+        max_pairs=1,
+    )
+
+    assert db.interactions.loc[0, "ligand"] == "L_cal"
+    assert db.interactions.loc[0, "selection_score"] == 0.90
+    assert db.metadata["prediction_summary"].loc[0, "selection_score_column"] == "calibrated_rank_score"

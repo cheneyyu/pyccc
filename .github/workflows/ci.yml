@@ -4,6 +4,15 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
+env:
+  MPLBACKEND: Agg
+  OPENBLAS_NUM_THREADS: "1"
+  OMP_NUM_THREADS: "1"
+  NUMBA_NUM_THREADS: "2"
+
 jobs:
   tests:
     runs-on: ubuntu-latest
@@ -11,7 +20,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.10", "3.11"]
+        include:
+          - python-version: "3.10"
+            extras: ""
+          - python-version: "3.11"
+            extras: "--extra ggplot --extra interactive --extra docs"
 
     steps:
       - name: Check out repository
@@ -28,13 +41,97 @@ jobs:
           enable-cache: true
 
       - name: Install dependencies
-        run: uv sync --frozen --extra dev --extra ggplot --extra interactive --extra docs
+        run: uv sync --locked --python "${{ matrix.python-version }}" --extra dev ${{ matrix.extras }}
 
-      - name: Run tests
-        run: uv run pytest -q
+      - name: Run public tests
+        run: uv run --no-sync pytest -q -rs
+
+      - name: Run LightGBM tests
+        if: matrix.python-version == '3.11'
+        run: |
+          uv pip install "lightgbm>=4.0"
+          uv run --no-sync python -c "import lightgbm"
+          uv run --no-sync pytest -q -rs -m predict
 
       - name: Build docs
-        run: uv run sphinx-build -W -b html docs docs/_build/html
+        if: matrix.python-version == '3.11'
+        run: uv run --no-sync sphinx-build -W -b html docs docs/_build/html
 
       - name: Build package
+        if: matrix.python-version == '3.11'
         run: uv build
+
+      - name: Audit release artifacts
+        if: matrix.python-version == '3.11'
+        run: |
+          sdist="$(find dist -maxdepth 1 -name '*.tar.gz' -print -quit)"
+          test -n "$sdist"
+          # Bundled production and legacy model weights dominate the source
+          # archive; keep a hard ceiling while allowing the validated v1 stack.
+          test "$(stat -c '%s' "$sdist")" -lt 67108864
+          if tar -tzf "$sdist" | grep -E '/(\.r[-_]?libs?|data|results|docs/ccc_discovery|docs/paper[^/]*)/'; then
+            echo "Forbidden local artifacts found in sdist" >&2
+            exit 1
+          fi
+          wheel="$(find dist -maxdepth 1 -name '*.whl' -print -quit)"
+          test -n "$wheel"
+          unzip -t "$wheel"
+          SDIST="$sdist" WHEEL="$wheel" uv run --no-sync python - <<'PY'
+          import os
+          import re
+          import tarfile
+          import zipfile
+          from pathlib import Path
+
+          wheel_required = {
+              "pyccc/models/animal_esmc300m_localization_v1/role_model.joblib",
+              "pyccc/models/animal_esmc300m_localization_v1/model_card.json",
+              "pyccc/models/animal_esmc300m_pair_ranker_v1/lr_link_model.joblib",
+              "pyccc/models/animal_esmc300m_pair_ranker_v1/model_card.json",
+              "pyccc/models/animal_esmc300m_pair_ranker_v1/density_prior.tsv",
+          }
+          wheel_forbidden = {
+              "pyccc/models/animal_esmc300m_localization_v1/protein_localization_v1.joblib",
+              "pyccc/models/animal_esmc300m_pair_ranker_v1/oof_calibration.tsv",
+          }
+          with zipfile.ZipFile(os.environ["WHEEL"]) as archive:
+              wheel_names = set(archive.namelist())
+              metadata_name = next(name for name in wheel_names if name.endswith(".dist-info/METADATA"))
+              wheel_metadata = archive.read(metadata_name).decode("utf-8")
+          missing = sorted(wheel_required - wheel_names)
+          unexpected = sorted(wheel_forbidden & wheel_names)
+          if missing or unexpected:
+              raise SystemExit(f"wheel model artifact audit failed: missing={missing}; unexpected={unexpected}")
+
+          with tarfile.open(os.environ["SDIST"], "r:gz") as archive:
+              sdist_names = set(archive.getnames())
+              prefix = next(iter(sdist_names)).split("/", 1)[0]
+              sdist_required = {f"{prefix}/src/{name}" for name in wheel_required}
+              # A source release must support the same docs and public tests as a checkout.
+              sdist_required.update(f"{prefix}/{path}" for path in (
+                  "CHANGELOG.md", ".readthedocs.yaml", "docs/conf.py", "uv.lock",
+              ))
+              for pattern in ("docs/_templates/**/*", "docs/_static/**/*", "scripts/build_docs_artwork.*", "tests/*.py"):
+                  paths = [path for path in Path(".").glob(pattern) if path.is_file()]
+                  if not paths:
+                      raise SystemExit(f"missing release inputs: {pattern}")
+                  sdist_required.update(f"{prefix}/{path}" for path in paths)
+              sdist_forbidden = {f"{prefix}/src/{name}" for name in wheel_forbidden}
+              missing = sorted(sdist_required - sdist_names)
+              unexpected = sorted(sdist_forbidden & sdist_names)
+              pkg_info = archive.extractfile(f"{prefix}/PKG-INFO").read().decode("utf-8")
+              citation = archive.extractfile(f"{prefix}/CITATION.cff").read().decode("utf-8")
+          if missing or unexpected:
+              raise SystemExit(f"sdist artifact audit failed: missing={missing}; unexpected={unexpected}")
+
+          project_text = Path("pyproject.toml").read_text(encoding="utf-8")
+          project_version = re.search(r'^version\s*=\s*"([^"]+)"', project_text, re.MULTILINE).group(1)
+          versions = {
+              "project": project_version,
+              "citation": re.search(r"^version:\s*([^\s]+)", citation, re.MULTILINE).group(1),
+              "wheel": re.search(r"^Version:\s*([^\s]+)", wheel_metadata, re.MULTILINE).group(1),
+              "sdist": re.search(r"^Version:\s*([^\s]+)", pkg_info, re.MULTILINE).group(1),
+          }
+          if set(versions.values()) != {project_version}:
+              raise SystemExit(f"release version mismatch: {versions}")
+          PY

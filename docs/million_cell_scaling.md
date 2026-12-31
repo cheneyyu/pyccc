@@ -7,7 +7,7 @@ expensive step proportional to the number of genes used by the ligand-receptor
 database and the number of cell groups, rather than the full cell-by-gene
 matrix.
 
-## Current 1M-cell benchmark
+## Data and sampling
 
 The current large benchmark uses the CELLxGENE Human Immune Health Atlas:
 
@@ -23,14 +23,12 @@ The current large benchmark uses the CELLxGENE Human Immune Health Atlas:
 - Matrix: `raw.X`, because the h5ad main `X` matrix is scaled and includes
   negative values
 
-The benchmark runs the same within-sample CCC, two-condition differential CCC,
-and matched visualization workflow through the three strategies shown in the
-README runtime figure. The detailed local result table is
+Each workflow includes within-sample scores, contrasts between conditions and visualization. The sets of plots differ between implementations. The detailed local result table is
 `data/runtime_benchmark/human_immune_health_atlas_real1m_raw_4core_prepared/runtime.tsv`.
 
-## Current Optimization Snapshot
+## Time from prepared inputs
 
-The public runtime figure uses a strict 4-core prepared-input run:
+This historical benchmark used a strict 4-core prepared-input run:
 `taskset -c 0-3`, `OPENBLAS_NUM_THREADS=4`, `OMP_NUM_THREADS=4`,
 `MKL_NUM_THREADS=4`, `NUMEXPR_NUM_THREADS=4`, and `pyccc n_jobs=1`.
 The 1M-cell sampled h5ad, LR table, and CellChat MatrixMarket directory are

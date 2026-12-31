@@ -2,9 +2,19 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+import datetime as datetime_module
 from functools import lru_cache
+import hashlib
+from importlib import metadata as importlib_metadata
+import json
+import os
+import platform
+from pathlib import Path
+import tempfile
 from typing import Iterable, Sequence
+import unicodedata
 import warnings
+import zipfile
 
 import numpy as np
 import pandas as pd
@@ -18,6 +28,37 @@ VALID_SCORE_METHODS = {"sqrt", "cellchat"}
 VALID_COMPLEX_AGGREGATES = {"auto", "min", "geometric_mean"}
 VALID_DE_METHODS = {"mean", "wilcoxon"}
 VALID_ARRAY_BACKENDS = {"cpu", "numpy"}
+VALID_FDR_SCOPES = {"global", "source_target", "lr"}
+CCC_RESULT_FORMAT = "pyccc-result"
+CCC_RESULT_FORMAT_VERSION = 2
+SUPPORTED_CCC_RESULT_FORMAT_VERSIONS = {1, 2}
+IDENTITY_SCHEMA_VERSION = 2
+CANONICALIZATION_VERSION = "pyccc-canonical-v2"
+HASH_ALGORITHM = "sha256"
+TRUSTED_ARCHIVE_HYDRATION_VERSION = 1
+MANIFEST_STATE_SCHEMA_VERSION = 1
+TRACE_ROW_ID_COLUMN = "row_id"
+TRACE_BIOLOGICAL_ROW_KEY_COLUMN = "biological_row_key"
+TRACE_ROW_INSTANCE_ID_COLUMN = "row_instance_id"
+TRACE_ROW_CONTENT_HASH_COLUMN = "row_content_hash"
+TRACE_IDENTITY_COLUMNS = frozenset(
+    {
+        TRACE_ROW_ID_COLUMN,
+        TRACE_BIOLOGICAL_ROW_KEY_COLUMN,
+        TRACE_ROW_INSTANCE_ID_COLUMN,
+        TRACE_ROW_CONTENT_HASH_COLUMN,
+    }
+)
+BIOLOGICAL_ROW_KEY_COLUMNS = (
+    "dataset",
+    "sample",
+    "condition",
+    "source",
+    "target",
+    "ligand",
+    "receptor",
+    "pathway",
+)
 
 
 @dataclass
@@ -31,11 +72,61 @@ class CCCResult:
     lr_name: str = "custom"
     pvalue_cutoff: float = 0.05
     metadata: dict[str, object] = field(default_factory=dict)
+    provenance: dict[str, object] = field(default_factory=dict)
+    _trace_views: dict[str, object] = field(
+        default_factory=dict,
+        init=False,
+        repr=False,
+        compare=False,
+    )
+    _identity_state_signature: str = field(
+        default="",
+        init=False,
+        repr=False,
+        compare=False,
+    )
+    _interaction_content_fingerprint: str = field(
+        default="",
+        init=False,
+        repr=False,
+        compare=False,
+    )
+    _result_fingerprint_cache: tuple[str, str] | None = field(
+        default=None,
+        init=False,
+        repr=False,
+        compare=False,
+    )
+
+    def __post_init__(self) -> None:
+        original_interactions = self.interactions.copy()
+        self.interactions = ensure_row_ids(
+            original_interactions,
+            biological_context={"condition": self.condition},
+        )
+        self._identity_state_signature = _result_identity_state_signature(
+            self.interactions,
+            condition=self.condition,
+        )
+        self._interaction_content_fingerprint = (
+            _content_hash_multiset_fingerprint(self.interactions)
+        )
+        self.groups = [str(group) for group in self.groups]
+        self.metadata = dict(self.metadata or {})
+        self.provenance = _normalize_provenance(
+            self.provenance,
+            self.interactions,
+            metadata=self.metadata,
+        )
 
     def significant(self, pvalue_cutoff: float | None = None) -> pd.DataFrame:
         cutoff = self.pvalue_cutoff if pvalue_cutoff is None else pvalue_cutoff
+        if "qvalue" in self.interactions.columns and self.interactions["qvalue"].notna().any():
+            return self.interactions[self.interactions["qvalue"] <= cutoff].copy()
         if "pvalue" not in self.interactions.columns:
             return self.interactions.copy()
+        if not self.interactions["pvalue"].notna().any():
+            return self.interactions.iloc[0:0].copy()
         return self.interactions[self.interactions["pvalue"] <= cutoff].copy()
 
     def network(
@@ -78,6 +169,1573 @@ class CCCResult:
             .reset_index()
         )
 
+    @property
+    def trace_views(self) -> tuple[object, ...]:
+        """Prepared visual views registered on this result."""
+
+        return tuple(self._trace_views.values())
+
+    def prepare_network_edges(
+        self,
+        *,
+        value: str = "prob",
+        pathway: str | Iterable[str] | None = None,
+        significant_only: bool = False,
+        pvalue_cutoff: float | None = None,
+    ):
+        """Prepare and register a traceable source-target network view."""
+
+        from ._plot_data import prepare_network_edges
+
+        return prepare_network_edges(
+            self,
+            value=value,
+            pathway=pathway,
+            significant_only=significant_only,
+            pvalue_cutoff=pvalue_cutoff,
+        )
+
+    def prepare_pathway_bars(
+        self,
+        *,
+        top_n: int | None = 30,
+        significant_only: bool = False,
+        pvalue_cutoff: float | None = None,
+    ):
+        """Prepare and register a traceable pathway-ranking view."""
+
+        from ._plot_data import prepare_pathway_bars
+
+        return prepare_pathway_bars(
+            self,
+            top_n=top_n,
+            significant_only=significant_only,
+            pvalue_cutoff=pvalue_cutoff,
+        )
+
+    def prepare_lr_bubbles(
+        self,
+        *,
+        sources: Sequence[str] | None = None,
+        targets: Sequence[str] | None = None,
+        pathways: Sequence[str] | None = None,
+        interactions: Sequence[str] | None = None,
+        top_n: int | None = None,
+        top_pairs: int | None = None,
+        compact_pairs: bool = False,
+        size_by: str = "prob",
+        max_pvalue: float | None = None,
+        significant_only: bool = False,
+        pvalue_cutoff: float | None = None,
+    ):
+        """Prepare and register a traceable LR-bubble view."""
+
+        from ._plot_data import prepare_lr_bubbles
+
+        return prepare_lr_bubbles(
+            self,
+            sources=sources,
+            targets=targets,
+            pathways=pathways,
+            interactions=interactions,
+            top_n=top_n,
+            top_pairs=top_pairs,
+            compact_pairs=compact_pairs,
+            size_by=size_by,
+            max_pvalue=max_pvalue,
+            significant_only=significant_only,
+            pvalue_cutoff=pvalue_cutoff,
+        )
+
+    def trace(self, mark_id: str):
+        """Resolve a registered visual mark to rows, filters and formula."""
+
+        matches = [
+            view
+            for view in self._trace_views.values()
+            if "mark_id" in view.marks.columns
+            and view.marks["mark_id"].astype(str).eq(str(mark_id)).any()
+        ]
+        if not matches:
+            raise KeyError(f"No registered trace view contains {mark_id!r}.")
+        if len(matches) > 1:
+            raise ValueError(
+                f"{mark_id!r} occurs in more than one registered trace view."
+            )
+        return matches[0].trace(self, str(mark_id))
+
+    def load_trace_sidecar(
+        self,
+        path: str | os.PathLike[str],
+        *,
+        verify_artifact: bool = True,
+    ):
+        """Register mappings from a ``*.trace.json`` sidecar."""
+
+        from ._plot_data import load_trace_sidecar
+
+        return load_trace_sidecar(
+            path,
+            result=self,
+            verify_artifact=verify_artifact,
+        )
+
+    def _refresh_row_ids(self) -> None:
+        """Recompute content-derived row identities after in-place edits."""
+
+        current_signature = _result_identity_state_signature(
+            self.interactions,
+            condition=self.condition,
+        )
+        if current_signature == self._identity_state_signature:
+            return
+        self.interactions = ensure_row_ids(
+            self.interactions,
+            biological_context={"condition": self.condition},
+        )
+        self._identity_state_signature = _result_identity_state_signature(
+            self.interactions,
+            condition=self.condition,
+        )
+        self._interaction_content_fingerprint = (
+            _content_hash_multiset_fingerprint(self.interactions)
+        )
+        self._result_fingerprint_cache = None
+
+    def _register_trace_view(self, view) -> None:
+        from ._plot_data import (
+            _hydrate_mapping_from_result,
+            _result_fingerprint,
+        )
+
+        current_fingerprint = _result_fingerprint(self)
+        if str(view.result_fingerprint) != current_fingerprint:
+            raise ValueError(
+                "Cannot register a stale trace view: the CCCResult content "
+                "or analysis context has changed."
+            )
+        self._trace_views = {
+            view_id: registered
+            for view_id, registered in self._trace_views.items()
+            if getattr(registered, "result_fingerprint", None)
+            == current_fingerprint
+        }
+        _hydrate_mapping_from_result(view, self)
+        self._trace_views[str(view.view_id)] = view
+
+    def to_file(self, path: str | os.PathLike[str]) -> Path:
+        """Persist the result in a portable, non-pickle ``.pyccc`` archive.
+
+        Version 2 stores the interaction table as streaming JSON Lines plus a
+        dtype schema inside a ZIP container.  This avoids constructing one
+        nested JSON object for the entire table.  Every payload is
+        integrity-checked on read.  Version 1 archives remain readable.
+        """
+
+        from ._plot_data import (
+            _result_fingerprint,
+            write_trace_archive_payload,
+        )
+
+        current_fingerprint = _result_fingerprint(self)
+        stale_views = [
+            str(view.view_id)
+            for view in self._trace_views.values()
+            if getattr(view, "result_fingerprint", None)
+            != current_fingerprint
+        ]
+        if stale_views:
+            raise ValueError(
+                "Cannot write a CCCResult archive with stale registered "
+                "trace views. Re-prepare the visual views after changing "
+                "the interaction table or analysis context."
+            )
+
+        output = Path(path)
+        output.parent.mkdir(parents=True, exist_ok=True)
+        temporary_path: Path | None = None
+        try:
+            with tempfile.TemporaryDirectory(
+                prefix=f".{output.name}.payload.",
+                dir=output.parent,
+            ) as temporary_directory:
+                temporary_root = Path(temporary_directory)
+                table_path = temporary_root / "interactions.jsonl"
+                schema_path = temporary_root / "interaction_schema.json"
+                _write_dataframe_jsonl(
+                    self.interactions,
+                    table_path=table_path,
+                    schema_path=schema_path,
+                )
+                storage = {
+                    "format": "jsonl-record-array",
+                    "table": table_path.name,
+                    "table_sha256": _sha256_path(table_path),
+                    "schema": schema_path.name,
+                    "schema_sha256": _sha256_path(schema_path),
+                    "n_rows": int(len(self.interactions)),
+                    "n_columns": int(len(self.interactions.columns)),
+                    "trusted_hydration": {
+                        "version": TRUSTED_ARCHIVE_HYDRATION_VERSION,
+                        "identity_columns_sha256": (
+                            _archive_identity_columns_sha256(
+                                self.interactions,
+                                validate=True,
+                            )
+                        ),
+                        "content_multiset_sha256": (
+                            self._interaction_content_fingerprint
+                        ),
+                    },
+                }
+                trace_storage = None
+                if self._trace_views:
+                    trace_storage = write_trace_archive_payload(
+                        tuple(self._trace_views.values()),
+                        temporary_root,
+                    )
+                manifest = {
+                    "format": CCC_RESULT_FORMAT,
+                    "format_version": CCC_RESULT_FORMAT_VERSION,
+                    "identity_contract": identity_contract(),
+                    "interaction_storage": storage,
+                    "result_fingerprint": current_fingerprint,
+                    "result": {
+                        "groupby": str(self.groupby),
+                        "groups": list(self.groups),
+                        "condition": self.condition,
+                        "lr_name": str(self.lr_name),
+                        "pvalue_cutoff": float(self.pvalue_cutoff),
+                        "metadata": _json_compatible(self.metadata),
+                        "provenance": _json_compatible(self.provenance),
+                    },
+                    "trace_storage": trace_storage,
+                }
+                manifest["manifest_state"] = {
+                    "schema_version": MANIFEST_STATE_SCHEMA_VERSION,
+                    "sha256": _manifest_state_sha256(manifest),
+                }
+                manifest_path = temporary_root / "manifest.json"
+                manifest_path.write_text(
+                    json.dumps(
+                        manifest,
+                        ensure_ascii=False,
+                        indent=2,
+                        sort_keys=True,
+                        allow_nan=False,
+                    )
+                    + "\n",
+                    encoding="utf-8",
+                )
+                with tempfile.NamedTemporaryFile(
+                    prefix=f".{output.name}.",
+                    suffix=".tmp",
+                    dir=output.parent,
+                    delete=False,
+                ) as handle:
+                    temporary_path = Path(handle.name)
+                with zipfile.ZipFile(
+                    temporary_path,
+                    mode="w",
+                    compression=zipfile.ZIP_DEFLATED,
+                ) as archive:
+                    for payload_path in sorted(
+                        temporary_root.iterdir(),
+                        key=lambda path: path.name,
+                    ):
+                        archive.write(payload_path, payload_path.name)
+            os.replace(temporary_path, output)
+        finally:
+            if temporary_path is not None and temporary_path.exists():
+                temporary_path.unlink()
+        return output.resolve()
+
+    @classmethod
+    def from_file(cls, path: str | os.PathLike[str]) -> CCCResult:
+        """Restore a :class:`CCCResult` written by :meth:`to_file`."""
+
+        source = Path(path)
+        try:
+            with zipfile.ZipFile(source, mode="r") as archive:
+                manifest = json.loads(archive.read("manifest.json"))
+        except (KeyError, json.JSONDecodeError, zipfile.BadZipFile) as exc:
+            raise ValueError(f"{source} is not a valid pyccc result archive.") from exc
+
+        if manifest.get("format") != CCC_RESULT_FORMAT:
+            raise ValueError(f"{source} has an unsupported result format.")
+        format_version = manifest.get("format_version")
+        if format_version not in SUPPORTED_CCC_RESULT_FORMAT_VERSIONS:
+            raise ValueError(
+                f"{source} uses result format version "
+                f"{format_version!r}; supported versions are "
+                f"{sorted(SUPPORTED_CCC_RESULT_FORMAT_VERSIONS)}."
+            )
+        if format_version == 2:
+            _validate_archive_identity_contract(
+                manifest.get("identity_contract"),
+                source=source,
+            )
+            _validate_manifest_state(manifest, source=source)
+        if format_version == 1:
+            interactions = _read_v1_interactions(source, manifest)
+        else:
+            interactions = _read_v2_interactions(source, manifest)
+        result_data = manifest.get("result", {})
+        if not isinstance(result_data, dict):
+            raise ValueError(f"{source} has invalid result metadata.")
+        required = {
+            "groupby",
+            "groups",
+            "condition",
+            "lr_name",
+            "pvalue_cutoff",
+            "metadata",
+        }
+        missing = required.difference(result_data)
+        if missing:
+            raise ValueError(
+                f"{source} is missing result fields: {', '.join(sorted(missing))}."
+            )
+        trusted_content_fingerprint = None
+        if format_version == 2:
+            trusted_content_fingerprint = (
+                _validate_trusted_archive_hydration(
+                    interactions,
+                    manifest,
+                    source=source,
+                )
+            )
+        trusted_restore = trusted_content_fingerprint is not None
+        if trusted_restore:
+            restored = cls._from_verified_v2_payload(
+                interactions=interactions,
+                result_data=result_data,
+                content_fingerprint=trusted_content_fingerprint,
+            )
+        else:
+            restored = cls(
+                interactions=interactions,
+                groupby=str(result_data["groupby"]),
+                groups=[str(group) for group in result_data["groups"]],
+                condition=result_data["condition"],
+                lr_name=str(result_data["lr_name"]),
+                pvalue_cutoff=float(result_data["pvalue_cutoff"]),
+                metadata=dict(result_data["metadata"] or {}),
+                provenance=dict(result_data.get("provenance") or {}),
+            )
+        from ._plot_data import (
+            PreparedTraceView,
+            _legacy_v1_result_fingerprint,
+            _result_fingerprint,
+            _result_fingerprint_from_cached_state,
+            read_trace_archive_payload,
+        )
+
+        current_fingerprint = (
+            _result_fingerprint_from_cached_state(restored)
+            if trusted_restore
+            else _result_fingerprint(restored)
+        )
+        if format_version == 2:
+            expected_result_fingerprint = manifest.get("result_fingerprint")
+            if expected_result_fingerprint != current_fingerprint:
+                raise ValueError(
+                    f"{source} failed result-fingerprint validation."
+                )
+        if format_version == 2 and manifest.get("trace_storage"):
+            for view in read_trace_archive_payload(
+                source,
+                manifest["trace_storage"],
+            ):
+                if view.result_fingerprint != current_fingerprint:
+                    raise ValueError(
+                        f"{source} contains a trace view for another result."
+                    )
+                if trusted_restore:
+                    restored._register_verified_archive_trace_view(
+                        view,
+                        result_fingerprint=current_fingerprint,
+                    )
+                else:
+                    restored._register_trace_view(view)
+        if manifest.get("trace_views"):
+            legacy_row_id_map = None
+            legacy_result_fingerprint = None
+            if format_version == 1:
+                legacy_row_id_map = _legacy_v1_row_id_map(
+                    restored.interactions
+                )
+                legacy_result_fingerprint = _legacy_v1_result_fingerprint(
+                    restored
+                )
+            for payload in manifest["trace_views"]:
+                view = PreparedTraceView.from_sidecar_dict(
+                    payload,
+                    legacy_row_id_map=legacy_row_id_map,
+                    result_fingerprint_override=(
+                        current_fingerprint if format_version == 1 else None
+                    ),
+                )
+                payload_fingerprint = str(
+                    payload.get("result_fingerprint", "")
+                )
+                if (
+                    format_version == 1
+                    and payload_fingerprint != legacy_result_fingerprint
+                ):
+                    raise ValueError(
+                        f"{source} contains a legacy trace view for another "
+                        "result."
+                    )
+                if view.result_fingerprint != current_fingerprint:
+                    raise ValueError(
+                        f"{source} contains a trace view for another result."
+                    )
+                if trusted_restore:
+                    restored._register_verified_archive_trace_view(
+                        view,
+                        result_fingerprint=current_fingerprint,
+                    )
+                else:
+                    restored._register_trace_view(view)
+        return restored
+
+    @classmethod
+    def _from_verified_v2_payload(
+        cls,
+        *,
+        interactions: pd.DataFrame,
+        result_data: dict[str, object],
+        content_fingerprint: str,
+    ) -> CCCResult:
+        """Hydrate a checksum-validated v2 payload without rebuilding IDs.
+
+        This path is intentionally private.  It is reachable only after the
+        archive entry checksums, manifest-state digest, identity-column
+        structure and redundant identity digest have all been validated.
+        A fresh in-memory mutation baseline is still computed so subsequent
+        in-place edits retain the ordinary fail-closed stale-view behavior.
+        """
+
+        metadata = result_data.get("metadata")
+        provenance = result_data.get("provenance", {})
+        groups = result_data.get("groups")
+        if not isinstance(metadata, dict):
+            raise ValueError("A version-2 result has invalid metadata.")
+        if not isinstance(provenance, dict):
+            raise ValueError("A version-2 result has invalid provenance.")
+        if not isinstance(groups, list):
+            raise ValueError("A version-2 result has invalid groups.")
+        restored = cls.__new__(cls)
+        restored.interactions = interactions
+        restored.groupby = str(result_data["groupby"])
+        restored.groups = [str(group) for group in groups]
+        restored.condition = result_data["condition"]
+        restored.lr_name = str(result_data["lr_name"])
+        restored.pvalue_cutoff = float(result_data["pvalue_cutoff"])
+        restored.metadata = dict(metadata)
+        restored.provenance = dict(provenance)
+        restored._trace_views = {}
+        restored._identity_state_signature = (
+            _result_identity_state_signature(
+                interactions,
+                condition=restored.condition,
+            )
+        )
+        restored._interaction_content_fingerprint = str(
+            content_fingerprint
+        )
+        restored._result_fingerprint_cache = None
+        return restored
+
+    def _register_verified_archive_trace_view(
+        self,
+        view,
+        *,
+        result_fingerprint: str,
+    ) -> None:
+        """Register a view already bound to a verified archive result."""
+
+        from ._plot_data import _hydrate_mapping_from_result
+
+        if str(view.result_fingerprint) != str(result_fingerprint):
+            raise ValueError(
+                "Cannot register an archive trace view for another result."
+            )
+        if str(view.view_id) in self._trace_views:
+            raise ValueError(
+                "A result archive contains duplicate trace-view identities."
+            )
+        _hydrate_mapping_from_result(view, self)
+        self._trace_views[str(view.view_id)] = view
+
+
+def ensure_row_ids(
+    interactions: pd.DataFrame,
+    *,
+    biological_context: dict[str, object] | None = None,
+) -> pd.DataFrame:
+    """Attach the versioned three-level interaction-row identity contract.
+
+    ``biological_row_key`` hashes the available semantic endpoint/context
+    columns and deliberately ignores scores and arbitrary metadata.
+    ``row_content_hash`` hashes every non-identity field in the current row.
+    ``row_instance_id`` adds an occurrence suffix so exact duplicate records
+    retain multiplicity.  The historical ``row_id`` column remains an alias
+    of ``row_instance_id``.
+
+    Row and column reordering do not change the *set* of identities.  Exact
+    duplicates are indistinguishable records, so their occurrence suffixes
+    identify multiplicity rather than an intrinsic ordering between copies.
+    """
+
+    if not isinstance(interactions, pd.DataFrame):
+        raise TypeError("`interactions` must be a pandas DataFrame.")
+    frame = interactions.drop(
+        columns=[
+            column
+            for column in interactions.columns
+            if str(column) in TRACE_IDENTITY_COLUMNS
+        ],
+        errors="ignore",
+    ).copy()
+    canonical_rows = _canonical_interaction_rows(frame)
+    if not canonical_rows:
+        empty = pd.Series(index=frame.index, dtype="string")
+        frame[TRACE_BIOLOGICAL_ROW_KEY_COLUMN] = empty
+        frame[TRACE_ROW_CONTENT_HASH_COLUMN] = empty
+        frame[TRACE_ROW_INSTANCE_ID_COLUMN] = empty
+        frame[TRACE_ROW_ID_COLUMN] = empty
+        return frame
+
+    biological_frame = frame
+    biological_context = dict(biological_context or {})
+    for column, value in biological_context.items():
+        if column in BIOLOGICAL_ROW_KEY_COLUMNS and column not in frame.columns:
+            biological_frame = biological_frame.assign(**{column: value})
+    biological_rows = _canonical_biological_rows(biological_frame)
+    content_by_digest: dict[str, str] = {}
+    biological_by_digest: dict[str, str] = {}
+    occurrences: dict[str, int] = {}
+    biological_keys: list[str] = []
+    content_hashes: list[str] = []
+    row_instance_ids: list[str] = []
+    for canonical_row, canonical_biological_row in zip(
+        canonical_rows,
+        biological_rows,
+    ):
+        content_digest = _sha256_text(canonical_row)
+        biological_digest = _sha256_text(canonical_biological_row)
+        _assert_no_hash_collision(
+            content_by_digest,
+            content_digest,
+            canonical_row,
+            identity_kind="row content",
+        )
+        _assert_no_hash_collision(
+            biological_by_digest,
+            biological_digest,
+            canonical_biological_row,
+            identity_kind="biological row",
+        )
+        occurrence = occurrences.get(content_digest, 0)
+        occurrences[content_digest] = occurrence + 1
+        biological_keys.append(f"bio-sha256-{biological_digest}")
+        content_hashes.append(f"content-sha256-{content_digest}")
+        row_instance_ids.append(
+            f"row-sha256-{content_digest}-{occurrence:08d}"
+        )
+    frame[TRACE_BIOLOGICAL_ROW_KEY_COLUMN] = biological_keys
+    frame[TRACE_ROW_CONTENT_HASH_COLUMN] = content_hashes
+    frame[TRACE_ROW_INSTANCE_ID_COLUMN] = row_instance_ids
+    frame[TRACE_ROW_ID_COLUMN] = row_instance_ids
+    return frame
+
+
+def _canonical_interaction_rows(interactions: pd.DataFrame) -> list[str]:
+    """Encode complete non-identity rows independently of column order."""
+
+    return _canonical_rows_for_columns(
+        interactions,
+        [
+            column
+            for column in interactions.columns
+            if str(column) not in TRACE_IDENTITY_COLUMNS
+        ],
+    )
+
+
+def _canonical_biological_rows(interactions: pd.DataFrame) -> list[str]:
+    """Encode semantic row keys without scores or unrelated metadata."""
+
+    by_name = {str(column): column for column in interactions.columns}
+    semantic_columns = [
+        by_name[name]
+        for name in BIOLOGICAL_ROW_KEY_COLUMNS
+        if name in by_name
+    ]
+    if not semantic_columns:
+        raise ValueError(
+            "Interaction rows require at least one biological identity "
+            "column among: "
+            + ", ".join(BIOLOGICAL_ROW_KEY_COLUMNS)
+            + "."
+        )
+    return _canonical_rows_for_columns(interactions, semantic_columns)
+
+
+def _canonical_rows_for_columns(
+    interactions: pd.DataFrame,
+    columns: Sequence[object],
+) -> list[str]:
+    """Encode selected cells with typed, versioned canonical scalars."""
+
+    if not isinstance(interactions, pd.DataFrame):
+        raise TypeError("`interactions` must be a pandas DataFrame.")
+    if not interactions.columns.is_unique:
+        raise ValueError("`interactions` must have unique column names.")
+
+    named_columns = [
+        (unicodedata.normalize("NFC", str(column)), column)
+        for column in columns
+    ]
+    names = [name for name, _ in named_columns]
+    if len(names) != len(set(names)):
+        raise ValueError(
+            "`interactions` column names must remain unique when converted "
+            "to strings."
+        )
+    named_columns.sort(key=lambda item: item[0])
+    ordered_columns = [column for _, column in named_columns]
+    ordered_names = [name for name, _ in named_columns]
+
+    rows: list[str] = []
+    ordered = interactions.loc[:, ordered_columns]
+    for values in ordered.itertuples(index=False, name=None):
+        payload = {
+            "canonicalization_version": CANONICALIZATION_VERSION,
+            "fields": [
+                {
+                    "column": _canonical_scalar(name),
+                    "value": _canonical_scalar(value),
+                }
+                for name, value in zip(ordered_names, values)
+            ],
+        }
+        rows.append(_dump_canonical_payload(payload))
+    return rows
+
+
+def _canonical_scalar(value: object) -> dict[str, object]:
+    """Return a typed JSON value used only for identity hashing.
+
+    Finite floats use their IEEE-754 hexadecimal representation.  All missing
+    sentinels share one explicit tag; infinities remain distinct from strings.
+    Unicode strings and column names are normalized to NFC.
+    """
+
+    if value is None or value is pd.NA or value is pd.NaT:
+        return {"type": "missing"}
+    if isinstance(value, (pd.Timestamp, datetime_module.datetime)):
+        if pd.isna(value):
+            return {"type": "missing"}
+        timestamp = pd.Timestamp(value)
+        if timestamp.tzinfo is not None:
+            timestamp = timestamp.tz_convert("UTC")
+        return {
+            "type": "timestamp",
+            "value": timestamp.isoformat(),
+        }
+    if isinstance(value, (np.datetime64, datetime_module.date)):
+        return _canonical_scalar(pd.Timestamp(value))
+    if isinstance(value, (pd.Timedelta, datetime_module.timedelta)):
+        if pd.isna(value):
+            return {"type": "missing"}
+        timedelta = pd.Timedelta(value)
+        return {"type": "timedelta-ns", "value": str(timedelta.value)}
+    if isinstance(value, np.generic):
+        return _canonical_scalar(value.item())
+    if isinstance(value, bool):
+        return {"type": "bool", "value": bool(value)}
+    if isinstance(value, int):
+        return {"type": "int", "value": str(value)}
+    if isinstance(value, float):
+        if np.isnan(value):
+            return {"type": "missing"}
+        if np.isposinf(value):
+            return {"type": "float", "value": "+inf"}
+        if np.isneginf(value):
+            return {"type": "float", "value": "-inf"}
+        return {"type": "float", "value": float(value).hex()}
+    if isinstance(value, Path):
+        return {
+            "type": "path",
+            "value": unicodedata.normalize("NFC", str(value)),
+        }
+    if isinstance(value, str):
+        return {
+            "type": "string",
+            "value": unicodedata.normalize("NFC", value),
+        }
+    if isinstance(value, dict):
+        items = [
+            {
+                "key": _canonical_scalar(key),
+                "value": _canonical_scalar(item),
+            }
+            for key, item in value.items()
+        ]
+        items.sort(key=_dump_canonical_payload)
+        return {"type": "mapping", "items": items}
+    if isinstance(value, (set, frozenset)):
+        items = [_canonical_scalar(item) for item in value]
+        items.sort(key=_dump_canonical_payload)
+        return {"type": "set", "items": items}
+    if isinstance(value, (list, tuple, np.ndarray)):
+        items = value.tolist() if isinstance(value, np.ndarray) else value
+        return {
+            "type": "sequence",
+            "items": [_canonical_scalar(item) for item in items],
+        }
+    try:
+        if pd.isna(value):
+            return {"type": "missing"}
+    except (TypeError, ValueError):
+        pass
+    return {
+        "type": f"python:{type(value).__module__}.{type(value).__qualname__}",
+        "value": unicodedata.normalize("NFC", str(value)),
+    }
+
+
+def _dump_canonical_payload(value: object) -> str:
+    return json.dumps(
+        value,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    )
+
+
+def _sha256_text(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def _assert_no_hash_collision(
+    observed: dict[str, str],
+    digest: str,
+    payload: str,
+    *,
+    identity_kind: str,
+) -> None:
+    previous = observed.setdefault(digest, payload)
+    if previous != payload:  # pragma: no cover - cryptographically remote
+        raise RuntimeError(
+            f"SHA-256 collision detected for {identity_kind}; refusing to "
+            "construct ambiguous identities."
+        )
+
+
+def identity_contract() -> dict[str, object]:
+    """Machine-readable row/mark identity contract persisted in artifacts."""
+
+    return {
+        "schema_version": IDENTITY_SCHEMA_VERSION,
+        "canonicalization_version": CANONICALIZATION_VERSION,
+        "hash_algorithm": HASH_ALGORITHM,
+        "unicode_normalization": "NFC",
+        "float_encoding": "IEEE-754 hexadecimal",
+        "missing_value_encoding": "single explicit missing sentinel",
+        "biological_row_key_columns": list(BIOLOGICAL_ROW_KEY_COLUMNS),
+        "row_id_compatibility_alias": TRACE_ROW_INSTANCE_ID_COLUMN,
+        "duplicate_policy": (
+            "content-hash occurrence suffix; multiplicity preserved"
+        ),
+    }
+
+
+def _validate_archive_identity_contract(
+    contract: object,
+    *,
+    source: Path,
+) -> None:
+    if not isinstance(contract, dict):
+        raise ValueError(f"{source} is missing its identity contract.")
+    expected = identity_contract()
+    for field in (
+        "schema_version",
+        "canonicalization_version",
+        "hash_algorithm",
+    ):
+        if contract.get(field) != expected[field]:
+            raise ValueError(
+                f"{source} uses unsupported identity contract field "
+                f"{field!r}: {contract.get(field)!r}."
+            )
+
+
+def _json_compatible(value: object):
+    if value is None or value is pd.NA:
+        return None
+    if isinstance(value, np.generic):
+        return _json_compatible(value.item())
+    if isinstance(value, Path):
+        return str(value)
+    if isinstance(value, pd.Timestamp):
+        return value.isoformat()
+    if isinstance(value, np.ndarray):
+        return [_json_compatible(item) for item in value.tolist()]
+    if isinstance(value, dict):
+        return {
+            str(key): _json_compatible(item)
+            for key, item in sorted(value.items(), key=lambda pair: str(pair[0]))
+        }
+    if isinstance(value, set):
+        converted = [_json_compatible(item) for item in value]
+        return sorted(
+            converted,
+            key=lambda item: json.dumps(
+                item,
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+                allow_nan=False,
+            ),
+        )
+    if isinstance(value, (list, tuple)):
+        return [_json_compatible(item) for item in value]
+    if isinstance(value, float):
+        if np.isnan(value):
+            return None
+        if np.isposinf(value):
+            return "Infinity"
+        if np.isneginf(value):
+            return "-Infinity"
+        return value
+    if isinstance(value, (str, int, bool)):
+        return value
+    try:
+        if pd.isna(value):
+            return None
+    except (TypeError, ValueError):
+        pass
+    return str(value)
+
+
+def _canonical_bytes(value: object) -> bytes:
+    """Canonical bytes for context, provenance and view fingerprints."""
+
+    payload = {
+        "canonicalization_version": CANONICALIZATION_VERSION,
+        "value": _canonical_scalar(value),
+    }
+    return _dump_canonical_payload(payload).encode("utf-8")
+
+
+def _fingerprint_interaction_table(frame: pd.DataFrame) -> str:
+    if TRACE_ROW_CONTENT_HASH_COLUMN in frame.columns:
+        return _content_hash_multiset_fingerprint(frame)
+    rows = sorted(_canonical_interaction_rows(frame))
+    payload = {
+        "canonicalization_version": CANONICALIZATION_VERSION,
+        "columns": sorted(
+            unicodedata.normalize("NFC", str(column))
+            for column in frame.columns
+            if str(column) not in TRACE_IDENTITY_COLUMNS
+        ),
+        "rows": rows,
+    }
+    return hashlib.sha256(_canonical_bytes(payload)).hexdigest()
+
+
+def _content_hash_multiset_fingerprint(frame: pd.DataFrame) -> str:
+    """Hash the row-content multiset without re-encoding every cell."""
+
+    if TRACE_ROW_CONTENT_HASH_COLUMN not in frame.columns:
+        raise ValueError("Interaction table has no row-content hashes.")
+    values = np.sort(
+        frame[TRACE_ROW_CONTENT_HASH_COLUMN].astype(str).to_numpy(copy=True)
+    )
+    digest = hashlib.sha256()
+    digest.update(CANONICALIZATION_VERSION.encode("ascii"))
+    digest.update(b"\0")
+    for value in values:
+        encoded = str(value).encode("utf-8")
+        digest.update(len(encoded).to_bytes(8, "big"))
+        digest.update(encoded)
+    return digest.hexdigest()
+
+
+def _fast_dataframe_signature(frame: pd.DataFrame) -> str:
+    """Fast in-process mutation detector; never persisted as identity."""
+
+    named_columns = sorted(
+        ((str(column), column) for column in frame.columns),
+        key=lambda item: item[0],
+    )
+    ordered = frame.loc[:, [column for _, column in named_columns]]
+    digest = hashlib.sha256()
+    digest.update(
+        _canonical_bytes(
+            [
+                {"name": name, "dtype": str(ordered[column].dtype)}
+                for name, column in named_columns
+            ]
+        )
+    )
+    try:
+        hashes = pd.util.hash_pandas_object(
+            ordered,
+            index=False,
+            categorize=True,
+        ).to_numpy(dtype=np.uint64, copy=False)
+        digest.update(np.ascontiguousarray(hashes).tobytes())
+    except (TypeError, ValueError):
+        # Unhashable object cells are uncommon CCC fields. The canonical
+        # fallback is slower but retains fail-closed mutation detection.
+        for row in _canonical_interaction_rows(frame):
+            digest.update(row.encode("utf-8"))
+            digest.update(b"\0")
+    return digest.hexdigest()
+
+
+def _result_identity_state_signature(
+    frame: pd.DataFrame,
+    *,
+    condition: object,
+) -> str:
+    digest = hashlib.sha256()
+    digest.update(_fast_dataframe_signature(frame).encode("ascii"))
+    digest.update(_canonical_bytes({"condition": condition}))
+    return digest.hexdigest()
+
+
+def _fingerprint_array(value: object) -> str:
+    """Hash dense or sparse array state without converting sparse to dense."""
+
+    digest = hashlib.sha256()
+    if sparse.issparse(value):
+        matrix = value.tocsr(copy=True)
+        matrix.sort_indices()
+        digest.update(b"scipy-csr-v1\0")
+        digest.update(_canonical_bytes(list(matrix.shape)))
+        for array in (matrix.data, matrix.indices, matrix.indptr):
+            contiguous = np.ascontiguousarray(array)
+            digest.update(str(contiguous.dtype).encode("ascii"))
+            digest.update(b"\0")
+            digest.update(contiguous.tobytes(order="C"))
+    else:
+        array = np.ascontiguousarray(np.asarray(value))
+        digest.update(b"numpy-array-v1\0")
+        digest.update(_canonical_bytes(list(array.shape)))
+        digest.update(str(array.dtype).encode("ascii"))
+        digest.update(b"\0")
+        digest.update(array.tobytes(order="C"))
+    return digest.hexdigest()
+
+
+def _fingerprint_anndata_input(
+    adata,
+    *,
+    groupby: str,
+    layer: str | None,
+    use_raw: bool,
+    gene_symbols_key: str | None,
+    condition_key: str | None,
+    permutation_block_key: str | None,
+    spatial_key: str | None,
+) -> dict[str, object]:
+    matrix, genes = _get_matrix(
+        adata,
+        layer=layer,
+        use_raw=use_raw,
+        gene_symbols_key=gene_symbols_key,
+    )
+    obs_columns = [
+        column
+        for column in (
+            groupby,
+            condition_key,
+            permutation_block_key,
+        )
+        if column is not None and column in adata.obs
+    ]
+    obs_payload = adata.obs.loc[:, list(dict.fromkeys(obs_columns))].copy()
+    components: dict[str, object] = {
+        "matrix_sha256": _fingerprint_array(matrix),
+        "obs_sha256": _fingerprint_interaction_table(obs_payload)
+        if len(obs_payload.columns)
+        else hashlib.sha256(_canonical_bytes([])).hexdigest(),
+        "gene_names_sha256": hashlib.sha256(
+            _canonical_bytes([str(gene) for gene in genes])
+        ).hexdigest(),
+        "n_obs": int(adata.n_obs),
+        "n_vars": int(len(genes)),
+        "matrix_source": (
+            "raw.X" if use_raw else f"layers[{layer!r}]" if layer else "X"
+        ),
+    }
+    if spatial_key is not None and spatial_key in adata.obsm:
+        components["spatial_sha256"] = _fingerprint_array(
+            adata.obsm[spatial_key]
+        )
+        components["spatial_key"] = str(spatial_key)
+    components["sha256"] = hashlib.sha256(
+        _canonical_bytes(components)
+    ).hexdigest()
+    return components
+
+
+def _software_environment() -> dict[str, object]:
+    packages: dict[str, str] = {}
+    for package in (
+        "pyccc",
+        "numpy",
+        "pandas",
+        "scipy",
+        "anndata",
+        "matplotlib",
+        "plotnine",
+        "plotly",
+    ):
+        try:
+            packages[package] = importlib_metadata.version(package)
+        except importlib_metadata.PackageNotFoundError:
+            packages[package] = "not-installed"
+    environment: dict[str, object] = {
+        "python": platform.python_version(),
+        "implementation": platform.python_implementation(),
+        "operating_system": platform.platform(),
+        "packages": packages,
+    }
+    environment["environment_sha256"] = hashlib.sha256(
+        _canonical_bytes(environment)
+    ).hexdigest()
+    return environment
+
+
+def _normalize_provenance(
+    supplied: dict[str, object] | None,
+    interactions: pd.DataFrame,
+    *,
+    metadata: dict[str, object],
+) -> dict[str, object]:
+    """Merge explicit input provenance with deterministic defaults."""
+
+    provenance = dict(supplied or {})
+    inputs = dict(provenance.get("inputs") or {})
+    inputs.setdefault(
+        "interaction_table",
+        {
+            "sha256": _fingerprint_interaction_table(interactions),
+            "n_rows": int(len(interactions)),
+            "n_columns": int(
+                sum(
+                    str(column) not in TRACE_IDENTITY_COLUMNS
+                    for column in interactions.columns
+                )
+            ),
+        },
+    )
+    metadata_inputs = metadata.get("input_fingerprints", {})
+    if isinstance(metadata_inputs, dict):
+        for name, value in metadata_inputs.items():
+            inputs.setdefault(str(name), _json_compatible(value))
+    inputs.setdefault("anndata", {"status": "not-recorded"})
+    inputs.setdefault("lr_table", {"status": "not-recorded"})
+    provenance.update(
+        {
+            "schema_version": 1,
+            "identity_contract": identity_contract(),
+            "inputs": inputs,
+            "software": dict(
+                provenance.get("software") or _software_environment()
+            ),
+        }
+    )
+    return _json_compatible(provenance)
+
+
+def _manifest_state_sha256(manifest: dict[str, object]) -> str:
+    """Digest semantic manifest state; this is integrity, not authentication."""
+
+    state = {
+        str(key): value
+        for key, value in manifest.items()
+        if str(key) != "manifest_state"
+    }
+    encoded = json.dumps(
+        state,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _validate_manifest_state(
+    manifest: dict[str, object],
+    *,
+    source: Path,
+) -> None:
+    """Validate optional v2 manifest redundancy used by fast hydration.
+
+    Early version-2 archives did not contain this field and remain readable
+    through the conservative identity-rebuild path.  Once present, malformed
+    or mismatched state is never silently downgraded.
+    """
+
+    state = manifest.get("manifest_state")
+    if state is None:
+        return
+    if not isinstance(state, dict):
+        raise ValueError(f"{source} has invalid manifest-state metadata.")
+    if state.get("schema_version") != MANIFEST_STATE_SCHEMA_VERSION:
+        raise ValueError(
+            f"{source} uses an unsupported manifest-state schema."
+        )
+    expected = str(state.get("sha256", ""))
+    if expected != _manifest_state_sha256(manifest):
+        raise ValueError(f"{source} failed manifest-state validation.")
+
+
+def _archive_identity_columns_sha256(
+    frame: pd.DataFrame,
+    *,
+    validate: bool,
+) -> str:
+    """Hash persisted identity columns after inexpensive structural checks."""
+
+    ordered_columns = (
+        TRACE_BIOLOGICAL_ROW_KEY_COLUMN,
+        TRACE_ROW_CONTENT_HASH_COLUMN,
+        TRACE_ROW_INSTANCE_ID_COLUMN,
+        TRACE_ROW_ID_COLUMN,
+    )
+    missing = set(ordered_columns).difference(frame.columns)
+    if missing:
+        raise ValueError(
+            "Interaction table is missing persisted identity columns: "
+            + ", ".join(sorted(missing))
+            + "."
+        )
+    if validate:
+        biological = frame[TRACE_BIOLOGICAL_ROW_KEY_COLUMN]
+        content = frame[TRACE_ROW_CONTENT_HASH_COLUMN]
+        instances = frame[TRACE_ROW_INSTANCE_ID_COLUMN]
+        aliases = frame[TRACE_ROW_ID_COLUMN]
+        if not biological.str.fullmatch(
+            r"bio-sha256-[0-9a-f]{64}",
+            na=False,
+        ).all():
+            raise ValueError(
+                "Interaction table contains an invalid biological row key."
+            )
+        if not content.str.fullmatch(
+            r"content-sha256-[0-9a-f]{64}",
+            na=False,
+        ).all():
+            raise ValueError(
+                "Interaction table contains an invalid row-content hash."
+            )
+        if not instances.str.fullmatch(
+            r"row-sha256-[0-9a-f]{64}-[0-9]{8}",
+            na=False,
+        ).all():
+            raise ValueError(
+                "Interaction table contains an invalid row-instance ID."
+            )
+        if not aliases.equals(instances):
+            raise ValueError(
+                "Interaction table row_id aliases do not match "
+                "row_instance_id."
+            )
+        content_digests = content.str.slice(
+            len("content-sha256-")
+        ).to_numpy(dtype=object, copy=False)
+        instance_digests = instances.str.slice(
+            len("row-sha256-"),
+            len("row-sha256-") + 64,
+        ).to_numpy(dtype=object, copy=False)
+        if not np.array_equal(content_digests, instance_digests):
+            raise ValueError(
+                "Interaction row-instance IDs do not match their "
+                "row-content hashes."
+            )
+        del content_digests, instance_digests
+        observed_occurrences = pd.to_numeric(
+            instances.str.slice(-8),
+            errors="coerce",
+        ).to_numpy(dtype=np.int64, copy=False)
+        expected_occurrences = (
+            content.groupby(content, sort=False, observed=True)
+            .cumcount()
+            .to_numpy(dtype=np.int64, copy=False)
+        )
+        if not np.array_equal(
+            observed_occurrences,
+            expected_occurrences,
+        ):
+            raise ValueError(
+                "Interaction row-instance occurrence suffixes do not "
+                "preserve duplicate multiplicity."
+            )
+        del observed_occurrences, expected_occurrences
+
+    digest = hashlib.sha256()
+    digest.update(b"pyccc-archive-identity-columns-v1\0")
+    digest.update(str(len(frame)).encode("ascii"))
+    arrays = {
+        column: frame[column].to_numpy(dtype=object, copy=False)
+        for column in ordered_columns
+    }
+    chunk_size = 16_384
+    for column in ordered_columns:
+        digest.update(b"\0column\0")
+        digest.update(column.encode("ascii"))
+        values = arrays[column]
+        for start in range(0, len(values), chunk_size):
+            block = values[start : start + chunk_size].tolist()
+            try:
+                encoded = "\0".join(block).encode("ascii")
+            except (TypeError, UnicodeEncodeError) as exc:
+                raise ValueError(
+                    "Persisted interaction identities must be ASCII strings."
+                ) from exc
+            digest.update(b"\0block\0")
+            digest.update(str(len(block)).encode("ascii"))
+            digest.update(b"\0")
+            digest.update(encoded)
+    return digest.hexdigest()
+
+
+def _validate_trusted_archive_hydration(
+    interactions: pd.DataFrame,
+    manifest: dict[str, object],
+    *,
+    source: Path,
+) -> str | None:
+    """Return the verified content-multiset cache for a new v2 archive."""
+
+    storage = manifest.get("interaction_storage")
+    if not isinstance(storage, dict):
+        raise ValueError(f"{source} is missing interaction-storage metadata.")
+    hydration = storage.get("trusted_hydration")
+    if hydration is None:
+        # Compatibility with the first v2 writer: rebuild all identities.
+        return None
+    if manifest.get("manifest_state") is None:
+        # Never trust cached state without redundant manifest validation.
+        return None
+    if not isinstance(hydration, dict):
+        raise ValueError(f"{source} has invalid hydration metadata.")
+    if hydration.get("version") != TRUSTED_ARCHIVE_HYDRATION_VERSION:
+        raise ValueError(
+            f"{source} uses an unsupported archive hydration version."
+        )
+    expected_identity_digest = str(
+        hydration.get("identity_columns_sha256", "")
+    )
+    if len(expected_identity_digest) != 64:
+        raise ValueError(f"{source} has incomplete identity metadata.")
+    observed_identity_digest = _archive_identity_columns_sha256(
+        interactions,
+        validate=True,
+    )
+    if observed_identity_digest != expected_identity_digest:
+        raise ValueError(
+            f"{source} failed persisted identity-column validation."
+        )
+    content_fingerprint = str(
+        hydration.get("content_multiset_sha256", "")
+    )
+    if (
+        len(content_fingerprint) != 64
+        or any(character not in "0123456789abcdef"
+               for character in content_fingerprint)
+    ):
+        raise ValueError(
+            f"{source} has an invalid content-multiset fingerprint."
+        )
+    return content_fingerprint
+
+
+def _sha256_path(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _dataframe_schema(frame: pd.DataFrame) -> dict[str, object]:
+    columns: list[dict[str, object]] = []
+    for column in frame.columns:
+        series = frame[column]
+        specification: dict[str, object] = {
+            "name": str(column),
+            "dtype": str(series.dtype),
+        }
+        if isinstance(series.dtype, pd.CategoricalDtype):
+            specification["categories"] = [
+                _json_compatible(value)
+                for value in series.cat.categories.tolist()
+            ]
+            specification["ordered"] = bool(series.cat.ordered)
+        columns.append(specification)
+    return {
+        "schema_version": 1,
+        "serialization": "jsonl-record-array",
+        "columns": columns,
+    }
+
+
+def _write_dataframe_jsonl(
+    frame: pd.DataFrame,
+    *,
+    table_path: Path,
+    schema_path: Path,
+) -> None:
+    schema_path.write_text(
+        json.dumps(
+            _dataframe_schema(frame),
+            ensure_ascii=False,
+            indent=2,
+            sort_keys=True,
+            allow_nan=False,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    with table_path.open("w", encoding="utf-8", newline="\n") as handle:
+        for row in frame.itertuples(index=False, name=None):
+            handle.write(
+                json.dumps(
+                    [_json_compatible(value) for value in row],
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                    allow_nan=False,
+                )
+            )
+            handle.write("\n")
+
+
+def _read_v1_interactions(
+    source: Path,
+    manifest: dict[str, object],
+) -> pd.DataFrame:
+    try:
+        with zipfile.ZipFile(source, mode="r") as archive:
+            interactions_json = archive.read("interactions.json")
+    except (KeyError, zipfile.BadZipFile) as exc:
+        raise ValueError(
+            f"{source} is missing its version-1 interaction table."
+        ) from exc
+    observed_checksum = hashlib.sha256(interactions_json).hexdigest()
+    if observed_checksum != manifest.get("interactions_sha256"):
+        raise ValueError(f"{source} failed the interaction-table checksum.")
+    try:
+        return _dataframe_from_payload(
+            json.loads(interactions_json.decode("utf-8"))
+        )
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError(
+            f"{source} contains an invalid version-1 interaction table."
+        ) from exc
+
+
+def _read_v2_interactions(
+    source: Path,
+    manifest: dict[str, object],
+) -> pd.DataFrame:
+    storage = manifest.get("interaction_storage")
+    if not isinstance(storage, dict):
+        raise ValueError(f"{source} is missing interaction-storage metadata.")
+    table_name = str(storage.get("table", ""))
+    schema_name = str(storage.get("schema", ""))
+    if Path(table_name).name != table_name or Path(schema_name).name != schema_name:
+        raise ValueError(f"{source} contains unsafe archive entry names.")
+    try:
+        with zipfile.ZipFile(source, mode="r") as archive:
+            schema_bytes = archive.read(schema_name)
+    except (KeyError, zipfile.BadZipFile) as exc:
+        raise ValueError(f"{source} is missing a version-2 payload.") from exc
+    if hashlib.sha256(schema_bytes).hexdigest() != storage.get(
+        "schema_sha256"
+    ):
+        raise ValueError(f"{source} failed the interaction-schema checksum.")
+    try:
+        schema = json.loads(schema_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError(f"{source} contains an invalid table schema.") from exc
+    columns = schema.get("columns", [])
+    names = [str(specification["name"]) for specification in columns]
+    try:
+        with tempfile.TemporaryDirectory(
+            prefix=".pyccc-read-",
+        ) as temporary_directory:
+            extracted_table = Path(temporary_directory) / "interactions.jsonl"
+            digest = hashlib.sha256()
+            with zipfile.ZipFile(source, mode="r") as archive:
+                with archive.open(table_name, mode="r") as source_handle:
+                    with extracted_table.open("wb") as target_handle:
+                        for chunk in iter(
+                            lambda: source_handle.read(1024 * 1024),
+                            b"",
+                        ):
+                            digest.update(chunk)
+                            target_handle.write(chunk)
+            if digest.hexdigest() != storage.get("table_sha256"):
+                raise ValueError(
+                    f"{source} failed the interaction-table checksum."
+                )
+            if int(storage.get("n_rows", -1)) == 0:
+                frame = pd.DataFrame(columns=names)
+            else:
+                chunks = pd.read_json(
+                    extracted_table,
+                    lines=True,
+                    chunksize=100_000,
+                    dtype=False,
+                    precise_float=True,
+                )
+                frames = list(chunks)
+                frame = pd.concat(frames, ignore_index=True)
+                if len(frame.columns) != len(names):
+                    raise ValueError(
+                        f"{source} has inconsistent interaction row widths."
+                    )
+                frame.columns = names
+    except (
+        KeyError,
+        UnicodeDecodeError,
+        ValueError,
+        zipfile.BadZipFile,
+    ) as exc:
+        if isinstance(exc, ValueError) and str(source) in str(exc):
+            raise
+        raise ValueError(f"{source} contains invalid JSON Lines.") from exc
+    frame = _restore_dataframe_dtypes(frame, columns)
+    if len(frame) != storage.get("n_rows") or len(frame.columns) != storage.get(
+        "n_columns"
+    ):
+        raise ValueError(f"{source} failed interaction-table shape validation.")
+    return frame
+
+
+def _legacy_v1_row_id_map(frame: pd.DataFrame) -> dict[str, str]:
+    legacy_ids = _legacy_v1_row_ids(frame)
+    current_ids = frame[TRACE_ROW_INSTANCE_ID_COLUMN].astype(str).tolist()
+    return dict(zip(legacy_ids, current_ids))
+
+
+def _legacy_v1_row_ids(frame: pd.DataFrame) -> list[str]:
+    canonical_rows = _legacy_v1_canonical_interaction_rows(frame)
+    occurrences: dict[str, int] = {}
+    identifiers: list[str] = []
+    for canonical_row in canonical_rows:
+        digest = _sha256_text(canonical_row)
+        occurrence = occurrences.get(digest, 0)
+        occurrences[digest] = occurrence + 1
+        identifiers.append(f"row-{digest}-{occurrence:08d}")
+    return identifiers
+
+
+def _legacy_v1_canonical_interaction_rows(frame: pd.DataFrame) -> list[str]:
+    content_columns = [
+        column
+        for column in frame.columns
+        if str(column) not in TRACE_IDENTITY_COLUMNS
+    ]
+    named_columns = sorted(
+        ((str(column), column) for column in content_columns),
+        key=lambda item: item[0],
+    )
+    rows: list[str] = []
+    for values in frame.loc[
+        :,
+        [column for _, column in named_columns],
+    ].itertuples(index=False, name=None):
+        payload = [
+            {"column": name, "value": _json_compatible(value)}
+            for (name, _), value in zip(named_columns, values)
+        ]
+        rows.append(
+            json.dumps(
+                payload,
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+                allow_nan=False,
+            )
+        )
+    return rows
+
+
+def _dataframe_to_payload(frame: pd.DataFrame) -> dict[str, object]:
+    columns: list[dict[str, object]] = []
+    for column in frame.columns:
+        series = frame[column]
+        specification: dict[str, object] = {
+            "name": str(column),
+            "dtype": str(series.dtype),
+        }
+        if isinstance(series.dtype, pd.CategoricalDtype):
+            specification["categories"] = [
+                _json_compatible(value)
+                for value in series.cat.categories.tolist()
+            ]
+            specification["ordered"] = bool(series.cat.ordered)
+        columns.append(specification)
+    data = [
+        [_json_compatible(value) for value in row]
+        for row in frame.itertuples(index=False, name=None)
+    ]
+    return {"columns": columns, "data": data}
+
+
+def _dataframe_from_payload(payload: dict[str, object]) -> pd.DataFrame:
+    if not isinstance(payload, dict) or set(payload) != {"columns", "data"}:
+        raise ValueError("Interaction table payload has an invalid schema.")
+    columns = payload["columns"]
+    data = payload["data"]
+    if not isinstance(columns, list) or not isinstance(data, list):
+        raise ValueError("Interaction table payload has an invalid schema.")
+    names = [str(specification["name"]) for specification in columns]
+    frame = pd.DataFrame(data, columns=names)
+    return _restore_dataframe_dtypes(frame, columns)
+
+
+def _restore_dataframe_dtypes(
+    frame: pd.DataFrame,
+    columns: Sequence[dict[str, object]],
+) -> pd.DataFrame:
+    for specification in columns:
+        name = str(specification["name"])
+        dtype = str(specification["dtype"])
+        try:
+            if dtype == "category":
+                frame[name] = pd.Categorical(
+                    frame[name],
+                    categories=specification.get("categories", []),
+                    ordered=bool(specification.get("ordered", False)),
+                )
+            elif dtype.startswith("datetime64"):
+                frame[name] = pd.to_datetime(frame[name])
+                if str(frame[name].dtype) != dtype:
+                    frame[name] = frame[name].astype(dtype)
+            elif dtype.startswith("timedelta64"):
+                frame[name] = pd.to_timedelta(frame[name]).astype(dtype)
+            elif dtype != "object":
+                frame[name] = frame[name].astype(dtype)
+        except (TypeError, ValueError):
+            # The values remain usable even when a pandas extension dtype is
+            # unavailable in the restoring environment.
+            continue
+    return frame
+
 
 def compute_communication(
     adata,
@@ -92,6 +1750,7 @@ def compute_communication(
     min_pct: float = 0.05,
     min_expr: float = 0.0,
     n_permutations: int = 0,
+    permutation_block_key: str | None = None,
     random_state: int | None = 0,
     pvalue_cutoff: float = 0.05,
     aggregate: str = "tri_mean",
@@ -115,12 +1774,26 @@ def compute_communication(
     de_min_pct: float = 0.1,
     de_min_logfc: float = 0.1,
     de_pvalue_cutoff: float | None = None,
+    lr_score_column: str | None = None,
+    lr_score_power: float = 1.0,
+    fdr_scope: str = "global",
+    expression_scale: float | None = None,
 ) -> CCCResult:
-    """Infer LR communication probabilities from an AnnData object.
+    """Infer LR communication scores from an AnnData object.
 
-    Communication probability is computed from sender ligand expression and
-    receiver receptor expression. Multi-subunit complexes are represented by
-    the weakest expressed subunit, matching CellChat's conservative intuition.
+    For CellChat-style scores, expression_scale fixes the divisor applied
+    to LR expression in observed, permuted and downsampled data. By default
+    the maximum is recomputed locally. See audit_expression_scale.
+
+    The expression score is computed from sender ligand and receiver receptor
+    expression.  ``lr_score_column`` can multiply it by a fixed LR prior, but
+    the result remains a ranking score rather than a biochemical probability.
+    With ``complex_aggregate="auto"``, multi-subunit complexes use the
+    geometric mean for ``score_method="cellchat"`` and the minimum subunit
+    expression for ``score_method="sqrt"``; detection fractions always use
+    the minimum required-subunit fraction.  When permutations are requested,
+    ``permutation_block_key`` restricts label shuffling within samples/donors
+    and q-values are BH-adjusted according to ``fdr_scope``.
     """
 
     _validate_compute_options(
@@ -146,9 +1819,15 @@ def compute_communication(
         de_min_pct=de_min_pct,
         de_min_logfc=de_min_logfc,
         de_pvalue_cutoff=de_pvalue_cutoff,
+        lr_score_column=lr_score_column,
+        lr_score_power=lr_score_power,
+        fdr_scope=fdr_scope,
     )
+    overexpressed_genes_supplied = overexpressed_genes is not None
     if groupby not in adata.obs:
         raise KeyError(f"`{groupby}` is not present in adata.obs.")
+    if permutation_block_key is not None and permutation_block_key not in adata.obs:
+        raise KeyError(f"`{permutation_block_key}` is not present in adata.obs.")
 
     obs_mask = np.ones(adata.n_obs, dtype=bool)
     if condition_key is not None:
@@ -167,6 +1846,24 @@ def compute_communication(
         lr = lr_table.interactions
     else:
         lr = normalize_lr_table(lr_table)
+    input_fingerprints = {
+        "anndata": _fingerprint_anndata_input(
+            ad,
+            groupby=groupby,
+            layer=layer,
+            use_raw=use_raw,
+            gene_symbols_key=gene_symbols_key,
+            condition_key=condition_key,
+            permutation_block_key=permutation_block_key,
+            spatial_key=spatial_key,
+        ),
+        "lr_table": {
+            "sha256": _fingerprint_interaction_table(lr),
+            "n_rows": int(len(lr)),
+            "n_columns": int(len(lr.columns)),
+            "resource_name": str(lr_name),
+        },
+    }
 
     _, gene_names = _get_matrix(ad, layer=layer, use_raw=use_raw, gene_symbols_key=gene_symbols_key)
     gene_lookup = {g.upper(): g for g in gene_names.astype(str)}
@@ -178,6 +1875,14 @@ def compute_communication(
     expression_genes = _lr_expression_gene_candidates(lr, gene_lookup, include_cofactors=cofactor_adjust)
     complex_aggregate_resolved = _resolve_complex_aggregate(score_method, complex_aggregate)
     scale_expression_by_max = score_method == "cellchat"
+    if expression_scale is not None:
+        if score_method != "cellchat":
+            raise ValueError("expression_scale requires score_method='cellchat'.")
+        if (isinstance(expression_scale, (bool, np.bool_))
+                or not isinstance(expression_scale, (float, int, np.integer, np.floating))
+                or not np.isfinite(expression_scale) or expression_scale <= 0):
+            raise ValueError("expression_scale must be a positive finite number.")
+        scale_expression_by_max = float(expression_scale)
     array_backend_resolved = _resolve_array_backend(array_backend)
     oe_sets = None
     if de_gate or overexpressed_genes is not None:
@@ -227,6 +1932,7 @@ def compute_communication(
             n_jobs=n_jobs,
             array_backend=array_backend_resolved,
             n_permutations=n_permutations,
+            permutation_block_key=permutation_block_key,
         )
     else:
         if downsample_per_group is not None:
@@ -259,9 +1965,17 @@ def compute_communication(
             n_jobs=n_jobs,
             array_backend=array_backend_resolved,
             n_permutations=n_permutations,
+            permutation_block_key=permutation_block_key,
             random_state=random_state,
         )
 
+    resolved_lr_score_column = _resolve_lr_score_column(lr, lr_score_column)
+    rows = _apply_lr_prior_score(
+        rows,
+        score_column=resolved_lr_score_column,
+        score_power=lr_score_power,
+    )
+    rows = _add_communication_qvalues(rows, scope=fdr_scope)
     rows["condition"] = condition if condition is not None else ""
     return CCCResult(
         rows.sort_values(["source", "target", "pathway", "prob"], ascending=[True, True, True, False]).reset_index(drop=True),
@@ -270,6 +1984,103 @@ def compute_communication(
         condition=condition,
         lr_name=lr_name,
         pvalue_cutoff=pvalue_cutoff,
+        metadata={
+            "score_semantics": "expression_only" if resolved_lr_score_column is None else "expression_times_lr_prior",
+            "lr_score_column": resolved_lr_score_column or "",
+            "lr_score_power": float(lr_score_power),
+            "n_permutations": int(n_permutations),
+            "permutation_block_key": permutation_block_key or "",
+            "fdr_scope": str(fdr_scope),
+            "inference_parameters": {
+                "schema_version": 1,
+                "selection": {
+                    "groupby": str(groupby),
+                    "condition_key": condition_key,
+                    "condition": condition,
+                    "layer": layer,
+                    "use_raw": bool(use_raw),
+                    "gene_symbols_key": gene_symbols_key,
+                },
+                "expression": {
+                    "min_pct": float(min_pct),
+                    "min_expr": float(min_expr),
+                    "aggregate": str(aggregate),
+                    "trim": float(trim),
+                    "clip_quantile": float(clip_quantile),
+                    "population_size": bool(population_size),
+                },
+                "spatial": {
+                    "spatial_key": spatial_key,
+                    "distance_decay": (
+                        None if distance_decay is None else float(distance_decay)
+                    ),
+                },
+                "cofactor": {
+                    "adjust": bool(cofactor_adjust),
+                    "kh": float(cofactor_kh),
+                    "hill": float(cofactor_hill),
+                },
+                "score": {
+                    "method": str(score_method),
+                    "expression_scale": None if expression_scale is None else float(expression_scale),
+                    "complex_aggregate_requested": str(complex_aggregate),
+                    "complex_aggregate_resolved": str(complex_aggregate_resolved),
+                    "lr_score_column_requested": lr_score_column,
+                    "lr_score_column_resolved": resolved_lr_score_column,
+                    "lr_score_power": float(lr_score_power),
+                    "score_semantics": (
+                        "expression_only"
+                        if resolved_lr_score_column is None
+                        else "expression_times_lr_prior"
+                    ),
+                },
+                "permutation_and_fdr": {
+                    "n_permutations": int(n_permutations),
+                    "permutation_block_key": permutation_block_key,
+                    "random_state": (
+                        None if random_state is None else int(random_state)
+                    ),
+                    "pvalue_cutoff": float(pvalue_cutoff),
+                    "fdr_scope": str(fdr_scope),
+                },
+                "downsampling": {
+                    "per_group": (
+                        None
+                        if downsample_per_group is None
+                        else int(downsample_per_group)
+                    ),
+                    "repeats": int(downsample_repeats),
+                },
+                "differential_expression_gate": {
+                    "enabled": bool(de_gate or overexpressed_genes_supplied),
+                    "gene_sets": (
+                        "provided"
+                        if overexpressed_genes_supplied
+                        else "computed"
+                        if de_gate
+                        else "none"
+                    ),
+                    "method": str(de_method),
+                    "min_pct": float(de_min_pct),
+                    "min_logfc": float(de_min_logfc),
+                    "pvalue_cutoff": (
+                        None
+                        if de_pvalue_cutoff is None
+                        else float(de_pvalue_cutoff)
+                    ),
+                },
+                "execution": {
+                    "n_jobs": int(n_jobs),
+                    "array_backend_requested": array_backend,
+                    "array_backend_resolved": str(array_backend_resolved),
+                },
+                "lr_resource": {
+                    "name": str(lr_name),
+                    "n_pairs_after_gene_filter": int(len(lr)),
+                },
+            },
+        },
+        provenance={"inputs": input_fingerprints},
     )
 
 
@@ -297,6 +2108,9 @@ def _validate_compute_options(
     de_min_pct: float,
     de_min_logfc: float,
     de_pvalue_cutoff: float | None,
+    lr_score_column: str | None,
+    lr_score_power: float,
+    fdr_scope: str,
 ) -> None:
     if layer is not None and use_raw:
         raise ValueError("Pass either `layer` or `use_raw=True`, not both.")
@@ -347,6 +2161,13 @@ def _validate_compute_options(
         raise ValueError("`de_pvalue_cutoff` must be between 0 and 1.")
     if de_pvalue_cutoff is not None and de_method != "wilcoxon":
         raise ValueError("`de_pvalue_cutoff` requires `de_method='wilcoxon'`.")
+    if lr_score_column is not None and not str(lr_score_column).strip():
+        raise ValueError("`lr_score_column` must be a non-empty column name, 'auto', or None.")
+    if not np.isfinite(float(lr_score_power)) or float(lr_score_power) < 0:
+        raise ValueError("`lr_score_power` must be a finite non-negative value.")
+    if fdr_scope not in VALID_FDR_SCOPES:
+        allowed = ", ".join(sorted(VALID_FDR_SCOPES))
+        raise ValueError(f"`fdr_scope` must be one of: {allowed}.")
 
 
 def compute_pathway_communication(result: CCCResult, *, significant_only: bool = False) -> pd.DataFrame:
@@ -540,6 +2361,70 @@ def _bh_adjust(pvalues: pd.Series) -> np.ndarray:
     return out
 
 
+def _resolve_lr_score_column(lr: pd.DataFrame, requested: str | None) -> str | None:
+    if requested is None:
+        return None
+    requested = str(requested).strip()
+    if requested.lower() == "auto":
+        for column in ("calibrated_rank_score", "model_score"):
+            if column in lr.columns:
+                return column
+        raise ValueError(
+            "`lr_score_column='auto'` could not find `calibrated_rank_score` or `model_score` in the LR table."
+        )
+    if requested not in lr.columns:
+        raise ValueError(f"LR score column `{requested}` is not present in the LR table.")
+    return requested
+
+
+def _apply_lr_prior_score(
+    rows: pd.DataFrame,
+    *,
+    score_column: str | None,
+    score_power: float,
+) -> pd.DataFrame:
+    """Combine expression evidence with a fixed LR prior without calling it a probability."""
+
+    out = rows.copy()
+    if score_column is None:
+        return out
+    if score_column not in out.columns:
+        if out.empty:
+            out[score_column] = pd.Series(dtype=float)
+        else:  # pragma: no cover - guarded by metadata propagation
+            raise ValueError(f"LR score column `{score_column}` was lost during communication scoring.")
+    prior = pd.to_numeric(out[score_column], errors="coerce").to_numpy(dtype=float)
+    if prior.size and (not np.isfinite(prior).all() or (prior < 0).any() or (prior > 1).any()):
+        raise ValueError(f"LR score column `{score_column}` must contain finite values in [0, 1].")
+    expression_score = pd.to_numeric(out["prob"], errors="coerce").to_numpy(dtype=float)
+    prior_weight = np.power(prior, float(score_power))
+    communication_score = expression_score * prior_weight
+    out["expression_score"] = expression_score
+    out["lr_prior_score"] = prior
+    out["communication_score"] = communication_score
+    out["prob"] = communication_score
+    if "prob_std" in out.columns:
+        expression_std = pd.to_numeric(out["prob_std"], errors="coerce").to_numpy(dtype=float)
+        out["expression_score_std"] = expression_std
+        out["prob_std"] = expression_std * prior_weight
+    return out
+
+
+def _add_communication_qvalues(rows: pd.DataFrame, *, scope: str) -> pd.DataFrame:
+    out = rows.copy()
+    if "pvalue" not in out.columns or not out["pvalue"].notna().any():
+        out["qvalue"] = np.nan
+        out["inference_status"] = "score_only"
+        return out
+    if scope == "global":
+        out["qvalue"] = _bh_adjust(out["pvalue"])
+    else:
+        keys = ["source", "target"] if scope == "source_target" else ["ligand", "receptor"]
+        out["qvalue"] = out.groupby(keys, observed=True, dropna=False)["pvalue"].transform(_bh_adjust)
+    out["inference_status"] = "tested"
+    return out
+
+
 def _compute_rows_for_adata(
     adata,
     groupby: str,
@@ -556,7 +2441,7 @@ def _compute_rows_for_adata(
     gene_symbols_key: str | None,
     gene_lookup: dict[str, str],
     expression_genes: Iterable[str] | None,
-    scale_expression_by_max: bool,
+    scale_expression_by_max: bool | float,
     overexpressed_genes: dict[str, set[str]] | None,
     population_size: bool,
     spatial_key: str | None,
@@ -569,6 +2454,7 @@ def _compute_rows_for_adata(
     n_jobs: int,
     array_backend: str,
     n_permutations: int,
+    permutation_block_key: str | None,
     random_state: int | None,
 ) -> pd.DataFrame:
     expr_mean, expr_pct = _group_expression(
@@ -637,6 +2523,7 @@ def _compute_rows_for_adata(
             array_backend=array_backend,
             n_jobs=n_jobs,
             n_permutations=n_permutations,
+            permutation_block_key=permutation_block_key,
             random_state=random_state,
         )
     else:
@@ -663,7 +2550,7 @@ def _repeated_downsample_rows(
     gene_symbols_key: str | None,
     gene_lookup: dict[str, str],
     expression_genes: Iterable[str] | None,
-    scale_expression_by_max: bool,
+    scale_expression_by_max: bool | float,
     overexpressed_genes: dict[str, set[str]] | None,
     population_size: bool,
     spatial_key: str | None,
@@ -676,6 +2563,7 @@ def _repeated_downsample_rows(
     n_jobs: int,
     array_backend: str,
     n_permutations: int,
+    permutation_block_key: str | None,
 ) -> pd.DataFrame:
     if aggregate == "mean" and n_permutations == 0 and spatial_key is None and not population_size:
         try:
@@ -739,6 +2627,7 @@ def _repeated_downsample_rows(
             n_jobs=n_jobs,
             array_backend=array_backend,
             n_permutations=n_permutations,
+            permutation_block_key=permutation_block_key,
             random_state=int(rng.integers(0, np.iinfo(np.int32).max)),
         )
         if rows.empty:
@@ -788,7 +2677,7 @@ def _repeated_downsample_rows_cpu_batched(
     gene_symbols_key: str | None,
     gene_lookup: dict[str, str],
     expression_genes: Iterable[str] | None,
-    scale_expression_by_max: bool,
+    scale_expression_by_max: bool | float,
     overexpressed_genes: dict[str, set[str]] | None,
     cofactor_adjust: bool,
     cofactor_kh: float,
@@ -828,7 +2717,9 @@ def _repeated_downsample_rows_cpu_batched(
             row_chunks.append(np.full(idx.size, row_id, dtype=np.int32))
             col_chunks.append(idx.astype(np.int32, copy=False))
             repeat_indices.append(idx)
-        if scale_expression_by_max:
+        if isinstance(scale_expression_by_max, float):
+            sketch_scales.append(scale_expression_by_max)
+        elif scale_expression_by_max:
             selected = np.concatenate(repeat_indices) if repeat_indices else np.array([], dtype=int)
             if selected.size:
                 max_value = float(x_for_max[selected].max()) if sparse.issparse(x_for_max) else float(np.nanmax(x_for_max[selected]))
@@ -955,7 +2846,10 @@ def _subset_matrix_columns(x, var_names: pd.Index, genes: Iterable[str] | None):
     return x[:, positions], pd.Index(ordered)
 
 
-def _scale_matrix_by_max(x):
+def _scale_matrix_by_max(x, scale: bool | float = True):
+    # True selects the original per-input maximum. A float fixes the scale.
+    if isinstance(scale, float):
+        return x.multiply(1.0 / scale) if sparse.issparse(x) else np.asarray(x, dtype=float) / scale
     if sparse.issparse(x):
         max_value = float(x.max()) if x.nnz else 0.0
         if not np.isfinite(max_value) or max_value <= 0:
@@ -996,13 +2890,13 @@ def _group_expression(
     trim: float,
     clip_quantile: float,
     genes: Iterable[str] | None = None,
-    scale_by_max: bool = False,
+    scale_by_max: bool | float = False,
     array_backend: str = "cpu",
 ):
     x, var_names = _get_matrix(adata, layer=layer, use_raw=use_raw, gene_symbols_key=gene_symbols_key)
     x, var_names = _subset_matrix_columns(x, var_names, genes)
     if scale_by_max:
-        x = _scale_matrix_by_max(x)
+        x = _scale_matrix_by_max(x, scale_by_max)
     labels = adata.obs[groupby].astype(str).to_numpy()
     return _group_expression_from_labels(x, var_names, labels, groups, aggregate=aggregate, trim=trim, clip_quantile=clip_quantile, array_backend=array_backend)
 
@@ -1626,9 +3520,11 @@ def _complex_batch_matrix_numpy(values_np: np.ndarray, complexes: pd.Series, gen
 def _complex_matrix(values: pd.DataFrame, complexes: pd.Series, gene_lookup: dict[str, str], *, aggregate: str) -> np.ndarray:
     unique_complexes = pd.Index(complexes.astype(str).unique())
     cache: dict[str, np.ndarray] = {}
+    positions = {name: i for i, name in enumerate(values.columns)}
+    matrix = values.to_numpy(dtype=float)
     for complex_name in unique_complexes:
         genes = [gene_lookup[gene.upper()] for gene in _complex_genes(complex_name)]
-        arr = values.loc[:, genes].to_numpy(dtype=float)
+        arr = matrix[:, [positions[g] for g in genes]]
         if arr.shape[1] == 1:
             cache[complex_name] = arr[:, 0]
         elif aggregate == "min":
@@ -1645,15 +3541,26 @@ def _complex_matrix(values: pd.DataFrame, complexes: pd.Series, gene_lookup: dic
     return np.vstack([cache[str(name)] for name in complexes.astype(str)])
 
 
+def _cofactor_profiles(lr, expr_mean, groups, gene_lookup, column):
+    """Resolve each distinct cofactor once across all cell types."""
+    labels = lr[column].fillna("").astype(str)
+    order = expr_mean.index.get_indexer(groups)
+    if np.any(order < 0):
+        raise KeyError("Unknown group in cofactor lookup.")
+    positions = {name: i for i, name in enumerate(expr_mean.columns)}
+    matrix = expr_mean.to_numpy(dtype=float)[order]
+    for name, idx in labels.groupby(labels, sort=False).indices.items():
+        cols = [positions[gene_lookup[g.upper()]] for g in _complex_genes(name) if g.upper() in gene_lookup]
+        if cols:
+            yield idx, np.ascontiguousarray(matrix[:, cols])
+
+
 def _cellchat_coreceptor_factor_matrix(lr: pd.DataFrame, expr_mean: pd.DataFrame, groups: list[str], gene_lookup: dict[str, str], column: str) -> np.ndarray:
     factors = np.ones((len(lr), len(groups)), dtype=float)
     if column not in lr.columns:
         return factors
-    for i, complex_name in enumerate(lr[column].fillna("").astype(str)):
-        for j, group in enumerate(groups):
-            values = _optional_complex_values(expr_mean.loc[group], complex_name, gene_lookup)
-            if values.size:
-                factors[i, j] = float(np.prod(1.0 + values))
+    for idx, values in _cofactor_profiles(lr, expr_mean, groups, gene_lookup, column):
+        factors[idx] = np.prod(1.0 + values, axis=1)
     return factors
 
 
@@ -1672,18 +3579,14 @@ def _cellchat_hill_cofactor_factor_matrix(
     if column not in lr.columns:
         return factors
     kh_pow = kh**hill
-    for i, complex_name in enumerate(lr[column].fillna("").astype(str)):
-        for j, group in enumerate(groups):
-            values = _optional_complex_values(expr_mean.loc[group], complex_name, gene_lookup)
-            if not values.size:
-                continue
-            value_pow = np.power(values, hill)
-            if mode == "agonist":
-                factors[i, j] = float(np.prod(1.0 + value_pow / (kh_pow + value_pow)))
-            elif mode == "antagonist":
-                factors[i, j] = float(np.prod(kh_pow / (kh_pow + value_pow)))
-            else:  # pragma: no cover - internal misuse
-                raise ValueError("`mode` must be 'agonist' or 'antagonist'.")
+    for idx, values in _cofactor_profiles(lr, expr_mean, groups, gene_lookup, column):
+        value_pow = np.power(values, hill)
+        if mode == "agonist":
+            factors[idx] = np.prod(1.0 + value_pow / (kh_pow + value_pow), axis=1)
+        elif mode == "antagonist":
+            factors[idx] = np.prod(kh_pow / (kh_pow + value_pow), axis=1)
+        else:
+            raise ValueError("Unknown cofactor mode.")
     return factors
 
 
@@ -1699,7 +3602,14 @@ def _cofactor_matrix(lr: pd.DataFrame, expr_mean: pd.DataFrame, groups: list[str
 
 def _lr_metadata_columns(lr: pd.DataFrame) -> list[str]:
     core = {"ligand", "receptor", "pathway", "annotation"}
-    return [col for col in lr.columns if col not in core and pd.api.types.is_string_dtype(lr[col])]
+    columns = []
+    for col in lr.columns:
+        if col in core:
+            continue
+        values = lr[col].dropna().head(100)
+        if values.empty or values.map(np.isscalar).all():
+            columns.append(col)
+    return columns
 
 
 def _score_lr_table(
@@ -1718,7 +3628,8 @@ def _score_lr_table(
     cofactor_hill: float = 1.0,
 ) -> pd.DataFrame:
     rows: list[dict[str, object]] = []
-    for lr_row in lr.itertuples(index=False):
+    metadata_columns = _lr_metadata_columns(lr)
+    for lr_index, lr_row in enumerate(lr.itertuples(index=False)):
         for source in groups:
             ligand_expr = _complex_value(expr_mean.loc[source], lr_row.ligand, gene_lookup)
             ligand_pct = _complex_value(expr_pct.loc[source], lr_row.ligand, gene_lookup)
@@ -1736,8 +3647,7 @@ def _score_lr_table(
                     prob *= float(np.sqrt(group_weights[source] * group_weights[target]))
                 if pair_weights is not None:
                     prob *= pair_weights[(source, target)]
-                rows.append(
-                    {
+                row = {
                         "source": source,
                         "target": target,
                         "ligand": lr_row.ligand,
@@ -1750,7 +3660,9 @@ def _score_lr_table(
                         "receptor_pct": receptor_pct,
                         "prob": prob,
                     }
-                )
+                for column in metadata_columns:
+                    row[column] = lr.iloc[lr_index][column]
+                rows.append(row)
     return pd.DataFrame(rows) if rows else _empty_interactions()
 
 
@@ -1769,8 +3681,37 @@ def _empty_interactions() -> pd.DataFrame:
             "receptor_pct",
             "prob",
             "pvalue",
+            "qvalue",
+            "inference_status",
         ]
     )
+
+
+def _permutation_blocks(
+    adata,
+    *,
+    groupby: str,
+    block_key: str | None,
+) -> tuple[np.ndarray, ...] | None:
+    if block_key is None:
+        return None
+    block_labels = adata.obs[block_key].astype(str).to_numpy()
+    group_labels = adata.obs[groupby].astype(str).to_numpy()
+    blocks = tuple(
+        np.flatnonzero(block_labels == block)
+        for block in sorted(set(block_labels))
+    )
+    informative = [
+        indices
+        for indices in blocks
+        if len(indices) > 1 and len(set(group_labels[indices])) > 1
+    ]
+    if not informative:
+        raise ValueError(
+            f"`permutation_block_key={block_key!r}` has no block containing at least two `{groupby}` groups; "
+            "a within-block label-permutation null cannot be formed."
+        )
+    return blocks
 
 
 def _permutation_pvalues(
@@ -1790,7 +3731,7 @@ def _permutation_pvalues(
     gene_symbols_key: str | None,
     gene_lookup: dict[str, str],
     expression_genes: Iterable[str] | None,
-    scale_expression_by_max: bool,
+    scale_expression_by_max: bool | float,
     overexpressed_genes: dict[str, set[str]] | None,
     population_size: bool,
     spatial_key: str | None,
@@ -1803,6 +3744,7 @@ def _permutation_pvalues(
     array_backend: str,
     n_jobs: int,
     n_permutations: int,
+    permutation_block_key: str | None,
     random_state: int | None,
 ) -> np.ndarray:
     rng = np.random.default_rng(random_state)
@@ -1810,16 +3752,36 @@ def _permutation_pvalues(
     key_cols = ["source", "target", "ligand", "receptor", "pathway"]
     obs_keys = pd.MultiIndex.from_frame(observed[key_cols])
     original = adata.obs[groupby].astype(str).to_numpy()
+    permutation_blocks = _permutation_blocks(
+        adata,
+        groupby=groupby,
+        block_key=permutation_block_key,
+    )
     x, var_names = _get_matrix(adata, layer=layer, use_raw=use_raw, gene_symbols_key=gene_symbols_key)
     x, var_names = _subset_matrix_columns(x, var_names, expression_genes)
     if scale_expression_by_max:
-        x = _scale_matrix_by_max(x)
+        x = _scale_matrix_by_max(x, scale_expression_by_max)
     coords = None
     if spatial_key is not None and distance_decay is not None:
         coords = np.asarray(adata.obsm[spatial_key])
     static_group_weights = _group_weights_from_labels(original, groups) if population_size else None
     seeds = rng.integers(0, np.iinfo(np.int32).max, size=n_permutations, dtype=np.int64)
 
+    # Only observed hypotheses are queried. Keep the original LR-wide
+    # denominator above, including unobserved genes, before projection.
+    from . import _shuffle
+    summary = None
+    if (aggregate == "tri_mean" and array_backend == "cpu" and coords is None
+            and n_permutations >= 4 and not observed.empty and sparse.issparse(x)):
+        identity = ["ligand", "receptor", "pathway"]
+        used = pd.MultiIndex.from_frame(observed[identity]).unique()
+        active = lr[pd.MultiIndex.from_frame(lr[identity]).isin(used)].reset_index(drop=True)
+        cols = _lr_expression_gene_candidates(active, gene_lookup, include_cofactors=cofactor_adjust)
+        reduced, names = _subset_matrix_columns(x, var_names, cols)
+        plan = _shuffle.prepare(reduced, original, groups)
+        if plan is not None:
+            original, summary = plan
+            x, var_names, lr = reduced, names, active
     worker_count = _resolve_n_jobs(n_jobs)
     if worker_count == 1 or n_permutations == 1:
         exceed = _permutation_exceed_chunk(
@@ -1847,6 +3809,8 @@ def _permutation_pvalues(
             score_method=score_method,
             complex_aggregate=complex_aggregate,
             array_backend=array_backend,
+            permutation_blocks=permutation_blocks,
+            summary=summary,
         )
     else:
         chunks = [chunk for chunk in np.array_split(seeds, min(worker_count, n_permutations)) if len(chunk)]
@@ -1877,6 +3841,8 @@ def _permutation_pvalues(
                     score_method=score_method,
                     complex_aggregate=complex_aggregate,
                     array_backend=array_backend,
+                    permutation_blocks=permutation_blocks,
+                    summary=summary,
                 ),
                 chunks,
             )
@@ -1921,21 +3887,32 @@ def _permutation_exceed_chunk(
     score_method: str,
     complex_aggregate: str,
     array_backend: str,
+    permutation_blocks: tuple[np.ndarray, ...] | None,
+    summary=None,
 ) -> np.ndarray:
     exceed = np.zeros(len(obs_scores), dtype=int)
     key_cols = ["source", "target", "ligand", "receptor", "pathway"]
     for seed in seeds:
-        shuffled = np.random.default_rng(int(seed)).permutation(original)
-        expr_mean, expr_pct = _group_expression_from_labels(
-            x,
-            var_names,
-            shuffled,
-            groups,
-            aggregate=aggregate,
-            trim=trim,
-            clip_quantile=clip_quantile,
-            array_backend=array_backend,
-        )
+        generator = np.random.default_rng(int(seed))
+        if permutation_blocks is None:
+            shuffled = generator.permutation(original)
+        else:
+            shuffled = original.copy()
+            for indices in permutation_blocks:
+                shuffled[indices] = generator.permutation(original[indices])
+        if summary is not None:
+            expr_mean, expr_pct = summary(shuffled, var_names)
+        else:
+            expr_mean, expr_pct = _group_expression_from_labels(
+                x,
+                var_names,
+                shuffled,
+                groups,
+                aggregate=aggregate,
+                trim=trim,
+                clip_quantile=clip_quantile,
+                array_backend=array_backend,
+            )
         pair_weights = _spatial_pair_weights_from_labels(coords, shuffled, groups, distance_decay=distance_decay) if coords is not None else None
         perm = _score_lr_table_vectorized(
             lr,

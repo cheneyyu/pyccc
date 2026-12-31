@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -5,7 +7,7 @@ from anndata import AnnData
 from joblib import load
 
 import pyccc as pc
-from pyccc.lr_prediction import _training_pairs
+from pyccc.lr_prediction import _training_pairs, _validate_embedding_revision_compatibility
 from pyccc.model_resources import resolve_dbfree_model_path
 
 
@@ -50,22 +52,100 @@ def _fixture_training():
     return interactions, embeddings
 
 
-def test_bundled_dbfree_model_paths_and_legacy_fallback():
+def test_bundled_dbfree_model_aliases_do_not_mask_missing_explicit_paths():
+    assert pc.DEFAULT_DBFREE_ROLE_MODEL == pc.ANIMAL_DBFREE_ROLE_MODEL_V1
+    assert pc.DEFAULT_DBFREE_PAIR_MODEL == pc.ANIMAL_DBFREE_PAIR_MODEL_V1
     assert (pc.DEFAULT_DBFREE_ROLE_MODEL / "role_model.joblib").exists()
     assert (pc.DEFAULT_DBFREE_PAIR_MODEL / "lr_link_model.joblib").exists()
     assert (pc.DEFAULT_DBFREE_PAIR_MODEL / "density_prior.tsv").exists()
 
-    legacy_role = resolve_dbfree_model_path(
-        "missing-parent/universal_esmc300m_lgbm_role_classifiers_v0",
+    bundled_role = resolve_dbfree_model_path(
+        "universal_esmc300m_lgbm_role_classifiers_v0",
         expected_file="role_model.joblib",
     )
-    legacy_pair = resolve_dbfree_model_path(
+    bundled_pair = resolve_dbfree_model_path(
+        "builtin:universal_esmc300m_lgbm_pair_ranker_v0",
+        expected_file="lr_link_model.joblib",
+    )
+    missing_explicit = resolve_dbfree_model_path(
         "missing-parent/universal_esmc300m_lgbm_pair_ranker_v0",
         expected_file="lr_link_model.joblib",
     )
 
-    assert legacy_role == pc.DEFAULT_DBFREE_ROLE_MODEL
-    assert legacy_pair == pc.DEFAULT_DBFREE_PAIR_MODEL
+    assert bundled_role == pc.UNIVERSAL_DBFREE_ROLE_MODEL_V0
+    assert bundled_pair == pc.UNIVERSAL_DBFREE_PAIR_MODEL_V0
+    assert missing_explicit == Path("missing-parent/universal_esmc300m_lgbm_pair_ranker_v0")
+
+
+@pytest.mark.parametrize(
+    ("training_revision", "inference_revisions", "statuses", "error"),
+    [
+        ("", ["snapshot-a"], ["resolved_package_snapshot"], "must record an immutable"),
+        ("snapshot-a", [], ["unresolved_package_alias"], "must resolve the immutable"),
+        ("snapshot-a", ["snapshot-b"], ["resolved_package_snapshot"], "revision mismatch"),
+    ],
+)
+def test_production_embedding_revision_validation_fails_closed(
+    training_revision,
+    inference_revisions,
+    statuses,
+    error,
+):
+    with pytest.raises(ValueError, match=error):
+        _validate_embedding_revision_compatibility(
+            training_revision=training_revision,
+            inference_revisions=inference_revisions,
+            inference_revision_statuses=statuses,
+            training_weight_sha256="a" * 64,
+            inference_weight_sha256s=["a" * 64],
+            allow_fixture_models=False,
+            heuristic=False,
+        )
+
+
+def test_production_embedding_revision_validation_accepts_only_exact_snapshot():
+    _validate_embedding_revision_compatibility(
+        training_revision="snapshot-a",
+        inference_revisions=["snapshot-a"],
+        inference_revision_statuses=["resolved_package_snapshot"],
+        training_weight_sha256="a" * 64,
+        inference_weight_sha256s=["a" * 64],
+        allow_fixture_models=False,
+        heuristic=False,
+    )
+
+
+def test_fixture_embedding_revision_validation_is_bypassed():
+    _validate_embedding_revision_compatibility(
+        training_revision="",
+        inference_revisions=[],
+        inference_revision_statuses=["unresolved_package_alias"],
+        training_weight_sha256="",
+        inference_weight_sha256s=[],
+        allow_fixture_models=True,
+        heuristic=False,
+    )
+
+
+@pytest.mark.parametrize(
+    ("training_weight", "inference_weights", "error"),
+    [
+        ("", ["a" * 64], "must record the ESMC training weight"),
+        ("a" * 64, [], "must record one valid ESMC model weight"),
+        ("a" * 64, ["b" * 64], "ESMC weight mismatch"),
+    ],
+)
+def test_production_embedding_weight_validation_fails_closed(training_weight, inference_weights, error):
+    with pytest.raises(ValueError, match=error):
+        _validate_embedding_revision_compatibility(
+            training_revision="snapshot-a",
+            inference_revisions=["snapshot-a"],
+            inference_revision_statuses=["resolved_package_snapshot"],
+            training_weight_sha256=training_weight,
+            inference_weight_sha256s=inference_weights,
+            allow_fixture_models=False,
+            heuristic=False,
+        )
 
 
 def test_generate_candidates_can_add_embedding_neighbors_under_budget():
@@ -121,6 +201,111 @@ def test_generate_candidates_can_add_embedding_neighbors_under_budget():
     assert (predicted.interactions["candidate_strategy"].str.contains("embedding_nearest_neighbor")).any()
 
 
+def test_candidate_budget_is_exact_when_smaller_than_ligand_count():
+    ligands = [f"L{i}" for i in range(10)]
+    receptors = ["R0", "R1"]
+    genes = ligands + receptors
+    adata = AnnData(
+        np.ones((2, len(genes)), dtype=float),
+        var=pd.DataFrame({"gene_id": genes}, index=genes),
+    )
+    proteins = pd.DataFrame({"gene_id": genes, "protein_id": genes})
+    roles = pd.DataFrame(
+        {
+            "gene_id": genes,
+            "protein_id": genes,
+            "ligand_like_score": [0.9] * len(ligands) + [0.0] * len(receptors),
+            "receptor_like_score": [0.0] * len(ligands) + [0.9] * len(receptors),
+        }
+    )
+
+    candidates = pc.generate_lr_candidates_dbfree(
+        adata,
+        proteins,
+        roles,
+        gene_id_key="gene_id",
+        expression_min_fraction=0.0,
+        max_candidate_pairs=3,
+    )
+
+    assert len(candidates) == 3
+    assert candidates.attrs["candidate_generation"]["candidate_budget_utilization"] == 1.0
+
+
+def test_candidate_expression_filter_uses_layer_and_collapses_duplicate_gene_ids():
+    adata = AnnData(
+        np.zeros((3, 3), dtype=float),
+        var=pd.DataFrame({"gene_id": ["L", "L", "R"]}, index=["L_a", "L_b", "R"]),
+    )
+    adata.layers["normalized"] = np.array([[1, 0, 1], [0, 2, 1], [0, 0, 1]], dtype=float)
+    proteins = pd.DataFrame({"gene_id": ["L", "R"], "protein_id": ["pL", "pR"]})
+    roles = pd.DataFrame(
+        {
+            "gene_id": ["L", "R"],
+            "protein_id": ["pL", "pR"],
+            "ligand_like_score": [0.9, 0.0],
+            "receptor_like_score": [0.0, 0.9],
+        }
+    )
+
+    candidates = pc.generate_lr_candidates_dbfree(
+        adata,
+        proteins,
+        roles,
+        gene_id_key="gene_id",
+        expression_layer="normalized",
+        expression_min_fraction=0.5,
+        max_candidate_pairs=10,
+    )
+
+    assert candidates[["ligand_gene", "receptor_gene"]].to_dict("records") == [
+        {"ligand_gene": "L", "receptor_gene": "R"}
+    ]
+    assert candidates.loc[0, "ligand_expression_fraction"] == pytest.approx(2 / 3)
+
+
+def test_candidate_expression_filter_preserves_rare_group_signal():
+    n_common = 99
+    adata = AnnData(
+        np.column_stack(
+            [
+                np.r_[np.zeros(n_common), 1.0],
+                np.ones(n_common + 1),
+            ]
+        ),
+        obs=pd.DataFrame({"cell_type": ["common"] * n_common + ["rare"]}),
+        var=pd.DataFrame({"gene_id": ["L", "R"]}, index=["L", "R"]),
+    )
+    proteins = pd.DataFrame({"gene_id": ["L", "R"], "protein_id": ["pL", "pR"]})
+    roles = pd.DataFrame(
+        {
+            "gene_id": ["L", "R"],
+            "protein_id": ["pL", "pR"],
+            "ligand_like_score": [0.9, 0.0],
+            "receptor_like_score": [0.0, 0.9],
+        }
+    )
+
+    candidates = pc.generate_lr_candidates_dbfree(
+        adata,
+        proteins,
+        roles,
+        gene_id_key="gene_id",
+        expression_groupby="cell_type",
+        expression_min_fraction=0.02,
+        max_candidate_pairs=10,
+    )
+
+    assert candidates[["ligand_gene", "receptor_gene"]].to_dict("records") == [
+        {"ligand_gene": "L", "receptor_gene": "R"}
+    ]
+    assert candidates.loc[0, "ligand_expression_global_fraction"] == pytest.approx(0.01)
+    assert candidates.loc[0, "ligand_expression_group_max_fraction"] == pytest.approx(1.0)
+    report = candidates.attrs["candidate_generation"]
+    assert report["expression_fraction_mode"] == "max_within_group"
+    assert report["expression_groupby"] == "cell_type"
+
+
 def test_training_pairs_exclude_positive_family_pair_neighbors():
     interactions = pd.DataFrame(
         {
@@ -160,6 +345,7 @@ def test_training_pairs_exclude_positive_family_pair_neighbors():
     assert negatives["degree_matching"].astype(bool).all()
     assert set(negatives["excluded_homology_radius"]) == {"family_pair"}
     assert set(negatives["positive_resource_blacklist_for_fold"]) == {"fixture"}
+    assert not negatives.duplicated(["species", "ligand_gene", "receptor_gene"]).any()
 
 
 def test_train_score_lr_link_predictor_sklearn_fixture(tmp_path):

@@ -1,5 +1,9 @@
 {
   "model_name": "animal_esmc300m_lgbm_role_classifiers_v0",
+  "artifact_status": "legacy_retraining_required",
+  "entity_key": ["gene_id"],
+  "role_label_source": "lr_endpoint_proxy",
+  "localization_labels_independent": false,
   "model_stack": "esmc300m_lgbm_role_classifiers_v0",
   "model_type": "protein_role_classifier",
   "classifier": "lightgbm",

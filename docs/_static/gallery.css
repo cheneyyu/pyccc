@@ -1,0 +1,77 @@
+/* The figures link to native-resolution PNGs, including on touch screens. */
+.pyccc-gallery-jump { font-size: 16px; line-height: 1.9; color: var(--quiet); }
+.pyccc-gallery-jump p { margin: .3em 0; }
+.pyccc-gallery-jump a { display: inline-block; margin-inline: .2em; }
+.pyccc-gallery-jump a:first-child { margin-left: 0; }
+.pyccc-gallery-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 310px), 1fr));
+  gap: 24px 32px;
+}
+.pyccc-gallery-item {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  font-size: 16px;
+  line-height: 1.55;
+}
+.pyccc-gallery-item p { margin: 0 0 .7em; }
+.pyccc-gallery-item strong { color: var(--ink); font-size: 18px; }
+.pyccc-gallery-item a.image-reference {
+  display: flex;
+  margin: 0 0 20px;
+  align-items: center;
+  justify-content: center;
+  cursor: zoom-in;
+  width: 100%;
+}
+.pyccc-gallery-item a.image-reference:hover { outline: 1px solid var(--line); outline-offset: 6px; }
+.pyccc-gallery-item a.image-reference img { width: 100%; aspect-ratio: 1.16; object-fit: contain; }
+.pyccc-gallery-item div.highlight-python { margin-top: auto; }
+.body .pyccc-gallery-item div.highlight { margin: .35em 0 0; }
+.body .pyccc-gallery-item pre { font-size: 13px; padding: 12px 14px; line-height: 1.55; }
+.pyccc-gallery-focus .pyccc-gallery-item {
+  display: grid;
+  grid-template-columns: 1.55fr minmax(292px, 1fr);
+  grid-template-rows: auto auto auto;
+  column-gap: 32px;
+  align-content: center;
+}
+.pyccc-gallery-focus .pyccc-gallery-item a.image-reference { grid-area: 1/1/4/2; margin: 0; }
+.pyccc-gallery-focus .pyccc-gallery-item a.image-reference img { aspect-ratio: auto; }
+.pyccc-gallery-focus .pyccc-gallery-item p:first-of-type { align-self: end; }
+.pyccc-gallery-focus .pyccc-gallery-item div.highlight-python { margin: 0; min-width: 0; }
+.pyccc-gallery-index { border-bottom: 1px solid var(--line); }
+.pyccc-gallery-index summary { color: var(--teal); font-weight: bold; padding: .85rem 0; cursor: pointer; }
+.pyccc-gallery-index summary:hover { text-decoration: underline; text-underline-offset: .2em; }
+.body .pyccc-gallery-index table.docutils { margin: 0 0 1em; }
+.body .pyccc-gallery-index table.docutils :is(th, td) { padding: .6em; min-width: 3rem; }
+.body .pyccc-gallery-index table.docutils code { background: none; padding: 0; overflow-wrap: anywhere; }
+.body .pyccc-gallery-index table.docutils td:first-child { width: 100%; }
+@media (max-width: 1030px) {
+  .pyccc-gallery-focus .pyccc-gallery-item { display: flex; }
+  .pyccc-gallery-focus .pyccc-gallery-item a.image-reference { margin-bottom: 20px; }
+  .pyccc-gallery-focus .pyccc-gallery-item p:first-of-type { align-self: start; }
+}
+.body .pyccc-gallery-index table.docutils :is(th, td):not(:first-child),
+.body .pyccc-gallery-index table.docutils td a code span.pre { white-space: nowrap; }
+.body .pyccc-gallery-item pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+@supports (grid-template-rows: subgrid) {
+  .pyccc-gallery-grid { row-gap: 0; }
+  .pyccc-gallery-grid .pyccc-gallery-item {
+    display: grid;
+    grid-row: span 4;
+    grid-template-rows: subgrid;
+    margin-bottom: 20px;
+  }
+  .pyccc-gallery-grid .pyccc-gallery-item div.highlight-python { margin-top: 0; min-width: 0; }
+}
+@media (max-width: 540px) {
+  .body .pyccc-gallery-index table.docutils :is(tbody, tr) { display: block; }
+  .body .pyccc-gallery-index table.docutils thead {
+    position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden;
+  }
+  .body .pyccc-gallery-index table.docutils tr { padding: .65em 0; border-top: 1px solid var(--line); }
+  .body .pyccc-gallery-index table.docutils td { display: inline-block; border: 0; padding: .2em .8em .2em 0; }
+  .body .pyccc-gallery-index table.docutils td:first-child { padding-right: 0; }
+}

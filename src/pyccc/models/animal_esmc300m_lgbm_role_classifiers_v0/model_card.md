@@ -1,5 +1,9 @@
 # pyccc Protein Role Classifier
 
+> Legacy reproducibility artifact: species-scoped retraining is required.
+> Secretion- and membrane-like labels are LR endpoint proxies, not independent
+> localization annotations.
+
 - classifier: `lightgbm`
 - training proteins: 5895
 - validation method: stratified_holdout

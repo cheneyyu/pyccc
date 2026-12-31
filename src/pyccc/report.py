@@ -6,6 +6,16 @@ import matplotlib.pyplot as plt
 from matplotlib.backends.backend_pdf import PdfPages
 
 from .analysis import CCCResult
+from ._plot_data import (
+    get_trace_views,
+    prepare_lr_bubbles,
+    prepare_network_edges,
+    prepare_pathway_bars,
+)
+from .render_trace import (
+    matplotlib_primitives,
+    write_render_trace_sidecar,
+)
 from .diff import DifferentialCCC
 from . import plotting as cp
 
@@ -17,29 +27,126 @@ def save_cellchat_report(
     diff: DifferentialCCC | None = None,
     title: str = "pyccc CellChat-style report",
     dpi: int = 180,
+    trace_sidecar: bool = True,
 ) -> Path:
-    """Save a multi-page CellChat-style visual report as PDF."""
+    """Save a multi-page CellChat-style visual report as PDF.
+
+    By default, the PDF is accompanied by a JSON mapping for its global
+    network, ranked-pathway and LR-bubble summaries.
+    """
 
     outfile = Path(outfile)
     outfile.parent.mkdir(parents=True, exist_ok=True)
+    rendered_primitives = []
+    rendered_views = []
     with PdfPages(outfile) as pdf:
         _save_overview_page(pdf, result, diff=diff, title=title, dpi=dpi)
-        _save_network_page(pdf, result, title="Network summaries", dpi=dpi)
-        _save_pathway_page(pdf, result, title="Pathway summaries", dpi=dpi)
+        network_primitives, network_views = _save_network_page(
+            pdf,
+            result,
+            title="Network summaries",
+            dpi=dpi,
+        )
+        rendered_primitives.extend(network_primitives)
+        rendered_views.extend(network_views)
+        pathway_primitives, pathway_views = _save_pathway_page(
+            pdf,
+            result,
+            title="Pathway summaries",
+            dpi=dpi,
+        )
+        rendered_primitives.extend(pathway_primitives)
+        rendered_views.extend(pathway_views)
         _save_table_page(pdf, result, diff=diff, title="Summary tables", dpi=dpi)
         if diff is not None:
             _save_diff_page(pdf, diff, title="Differential communication", dpi=dpi)
+    if trace_sidecar:
+        current_fingerprint = prepare_network_edges(
+            result
+        ).result_fingerprint
+        rendered_views = [
+            view
+            for view in rendered_views
+            if view.result_fingerprint == current_fingerprint
+        ]
+        views = list(
+            {
+                view.view_id: view
+                for view in rendered_views
+            }.values()
+        )
+        if not views:
+            views = [
+                prepare_network_edges(result),
+                prepare_pathway_bars(result, top_n=15),
+            ]
+            required_lr_columns = {
+                "source",
+                "target",
+                "ligand",
+                "receptor",
+                "pathway",
+                "prob",
+            }
+            if required_lr_columns.issubset(result.interactions.columns):
+                views.append(
+                    prepare_lr_bubbles(
+                        result,
+                        top_n=18,
+                        top_pairs=10,
+                        compact_pairs=True,
+                    )
+                )
+        known_mark_ids = {
+            str(mark_id)
+            for view in views
+            for mark_id in view.marks["mark_id"].astype(str)
+        }
+        rendered_primitives = [
+            primitive
+            for primitive in rendered_primitives
+            if primitive.mark_id in known_mark_ids
+        ]
+        write_render_trace_sidecar(
+            outfile,
+            views,
+            rendered_primitives,
+        )
     return outfile
 
 
 def _save_overview_page(pdf: PdfPages, result: CCCResult, *, diff: DifferentialCCC | None, title: str, dpi: int) -> None:
     fig, axes = cp.key_plot_gallery(result, diff)
-    fig.suptitle(title, x=0.02, y=0.995, ha="left", fontsize=16, fontweight="bold")
+    _add_overview_title(fig, title)
     pdf.savefig(fig, dpi=dpi, bbox_inches="tight")
     plt.close(fig)
 
 
-def _save_network_page(pdf: PdfPages, result: CCCResult, *, title: str, dpi: int) -> None:
+def _add_overview_title(fig, title: str):
+    """Add a report title above the overview grid without covering panel titles."""
+
+    layout_engine = fig.get_layout_engine()
+    if layout_engine is not None and hasattr(layout_engine, "set"):
+        layout_engine.set(rect=(0.0, 0.0, 1.0, 0.94))
+    else:  # pragma: no cover - key_plot_gallery currently uses constrained layout
+        fig.subplots_adjust(top=0.90)
+    return fig.suptitle(
+        title,
+        x=0.02,
+        y=0.985,
+        ha="left",
+        fontsize=16,
+        fontweight="bold",
+    )
+
+
+def _save_network_page(
+    pdf: PdfPages,
+    result: CCCResult,
+    *,
+    title: str,
+    dpi: int,
+) -> tuple[tuple, tuple]:
     fig, axes = plt.subplots(2, 4, figsize=(21, 10), constrained_layout=True)
     cp.net_circle(result, ax=axes[0, 0], title="Global network")
     cp.net_chord(result, ax=axes[0, 1], title="Chord network")
@@ -51,10 +158,33 @@ def _save_network_page(pdf: PdfPages, result: CCCResult, *, title: str, dpi: int
     cp.pathway_embedding(result, ax=axes[1, 3], cluster=True, title="Pathway embedding groups")
     fig.suptitle(title, x=0.02, y=0.995, ha="left", fontsize=15, fontweight="bold")
     pdf.savefig(fig, dpi=dpi, bbox_inches="tight")
+    primitives = matplotlib_primitives(
+        fig,
+        renderer="matplotlib",
+        page=2,
+        panel_labels={
+            0: "global-network",
+            1: "chord-network",
+            2: "lr-mediated-chord",
+            3: "individual-lr-circle",
+            4: "network-heatmap",
+            5: "hierarchy-network",
+            6: "network-roles",
+            7: "pathway-embedding",
+        },
+    )
+    views = get_trace_views(fig)
     plt.close(fig)
+    return primitives, views
 
 
-def _save_pathway_page(pdf: PdfPages, result: CCCResult, *, title: str, dpi: int) -> None:
+def _save_pathway_page(
+    pdf: PdfPages,
+    result: CCCResult,
+    *,
+    title: str,
+    dpi: int,
+) -> tuple[tuple, tuple]:
     fig, axes = plt.subplots(2, 3, figsize=(18, 10), constrained_layout=True)
     cp.pathway_heatmap(result, ax=axes[0, 0], top_pairs=12, compact_pairs=True, cluster_rows=True, title="Pathway heatmap")
     cp.pathway_river(result, ax=axes[0, 1], top_n=10, title="Pathway river")
@@ -67,7 +197,22 @@ def _save_pathway_page(pdf: PdfPages, result: CCCResult, *, title: str, dpi: int
         ax.set_axis_off()
     fig.suptitle(title, x=0.02, y=0.995, ha="left", fontsize=15, fontweight="bold")
     pdf.savefig(fig, dpi=dpi, bbox_inches="tight")
+    primitives = matplotlib_primitives(
+        fig,
+        renderer="matplotlib",
+        page=3,
+        panel_labels={
+            0: "pathway-heatmap",
+            1: "pathway-river",
+            2: "ranked-pathways",
+            3: "top-lr-programs",
+            4: "lr-contribution-1",
+            5: "lr-contribution-2",
+        },
+    )
+    views = get_trace_views(fig)
     plt.close(fig)
+    return primitives, views
 
 
 def _save_diff_page(pdf: PdfPages, diff: DifferentialCCC, *, title: str, dpi: int) -> None:

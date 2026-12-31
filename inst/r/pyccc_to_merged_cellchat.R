@@ -80,7 +80,14 @@ create_cellchat_from_export <- function(sample_dir, dataset_label) {
   interactions$interaction_name <- as.character(interactions$interaction_name)
   interactions$prob <- as.numeric(interactions$prob)
   interactions$pval <- as.numeric(interactions$pval)
-  interactions$pval[is.na(interactions$pval)] <- 0
+  missing_p <- is.na(interactions$pval)
+  if ("pval_available" %in% colnames(interactions)) {
+    missing_p <- missing_p | !(as.logical(interactions$pval_available) %in% TRUE)
+  } else {
+    warning("Legacy bridge file. Zero P values can represent missing tests. Check the original results.")
+  }
+  unavailable <- interactions[missing_p, c("source", "target", "interaction_name"), drop = FALSE]
+  interactions$pval[missing_p] <- 1
   interactions$prob[is.na(interactions$prob)] <- 0
 
   interactions <- interactions[interactions$source %in% group_names & interactions$target %in% group_names & interactions$interaction_name %in% lr_names, , drop = FALSE]
@@ -121,6 +128,7 @@ create_cellchat_from_export <- function(sample_dir, dataset_label) {
   cellchat@var.features <- list()
   cellchat@dr <- list()
   cellchat@options <- list(mode = "single", datatype = "RNA")
+  cellchat@options$pyccc <- list(unavailable_pvalues = unavailable, missing_sentinel = 1, summary_scope = "all exported scores")
   cellchat@net <- list(prob = prob, pval = pval)
   cellchat@net$count <- apply(prob > 0, c(1, 2), sum)
   cellchat@net$weight <- apply(prob, c(1, 2), sum)

@@ -1,7 +1,19 @@
 # Reproducibility
 
-This document records the commands needed to reproduce the package benchmarks
-and example figures used in the repository README and documentation.
+Start in a checkout of the [v1.0.0 source](https://github.com/cheneyyu/pyccc/tree/v1.0.0).
+Rebuild the illustrated MIF example with Python and Node.js 18 or newer.
+The script computes each ribbon from the interaction rows returned by
+`result.trace()`. The cell illustrations are schematic.
+
+```bash
+uv run python scripts/build_docs_artwork.py
+```
+
+Build the site with its optional plotting backends enabled.
+
+```bash
+uv run --extra docs --extra ggplot --extra interactive sphinx-build -W -b html docs docs/_build/html
+```
 
 ## Environment
 
@@ -15,6 +27,53 @@ uv run pytest -q
 Optional R-side CellChat comparisons require a local R installation with
 CellChat and its plotting dependencies. The Python tests skip R smoke tests
 when that local R library is unavailable.
+
+## DB-Free Prediction and Validation
+
+Install the optional prediction stack and run the focused regression tests:
+
+```bash
+uv sync --extra dev --extra predict
+uv run pytest -q \
+  tests/test_dbfree_workflow.py \
+  tests/test_lr_prediction.py \
+  tests/test_pair_features.py \
+  tests/test_roles.py \
+  tests/test_sequence.py \
+  tests/test_density.py
+```
+
+Real-data preparation and validation commands are listed in
+`dbfree_validation.md`. The validation runner writes
+`prediction_stage_manifest.json`, whose fingerprint covers the resolved
+prediction config, prepared h5ad inputs, target FASTA, role and pair model
+artifacts, model cards, density prior, and actual ESMC snapshot/weight SHA-256.
+A cached default `predicted_lr.tsv` is reused only when this fingerprint
+matches:
+
+```bash
+uv run python scripts/run_dbfree_spatial_validation.py \
+  --manifest configs/dbfree_validation/artista_axolotl.yaml \
+  --section Control_Juv \
+  --top-k-only
+
+# Regenerate after any input, model, or manifest change.
+uv run python scripts/run_dbfree_spatial_validation.py \
+  --manifest configs/dbfree_validation/artista_axolotl.yaml \
+  --section Control_Juv \
+  --top-k-only \
+  --force-predict
+```
+
+`--accept-unverified-predicted-lr` exists only for deliberate reuse of a legacy
+table without a sidecar. It prints a warning and should not be used to create a
+final acceptance package.
+
+The supported ESMC-300M package loader records both the resolved Hugging Face
+snapshot and the actual weight SHA-256. Prediction metadata keeps the requested
+revision separate, and production inference must match both immutable values in
+the role and pair model cards. Unresolved aliases and stale cache identities are
+rejected.
 
 ## Official CellChat Parity
 

@@ -1,0 +1,5 @@
+task	split	n_usable_folds	required_folds	macro_pr_auc	worst_fold_pr_auc	macro_pr_auc_delta_vs_best_baseline	required_macro_delta	worst_fold_pr_auc_delta_vs_best_baseline	required_worst_delta	passed	reason
+secreted	leave_species_out	2	2	0.8877108904257627	0.877028468570291	0.17891395407569233	0.02	0.16667986105112498	0.0	True	ok
+secreted	leave_family_out	5	2	0.8643688667020921	0.8238122601423851	0.15921675668127458	0.02	0.12022095058959614	0.0	True	ok
+membrane	leave_species_out	2	2	0.933853760972888	0.9311964419425443	0.1470593125976018	0.02	0.13500695648499295	0.0	True	ok
+membrane	leave_family_out	5	2	0.9145085942925965	0.8932467630100114	0.13778550466655162	0.02	0.09779671751622054	0.0	True	ok

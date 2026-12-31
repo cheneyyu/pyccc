@@ -1,39 +1,51 @@
-# pyccc
-
-pyccc is an AnnData-native, CellChat-compatible cell-cell communication toolkit.
-In regular mode, it reproduces the covered CellChat-style inference,
-differential analysis, and plotting outputs while scaling faster on matching
-workflows. It also provides DB-free ligand-receptor prediction for species
-without curated LR databases. Results are stored in tidy pandas tables, plotting
-is available through Matplotlib and plotnine APIs, and CellChat R export is
-supported for R-native plotting.
+# pyCCC
 
 ```{toctree}
-:maxdepth: 2
-:caption: User Guide
+:hidden:
+:maxdepth: 1
+:caption: Getting started
 
-installation
-lr_resources
-spatial_validation
-plotting_gallery
-million_cell_scaling
-reproducibility
-cellchat_visual_coverage
+Install pyCCC <installation>
+First analysis <quickstart>
+Score your data <analysis>
+Ligand–receptor resources <lr_resources>
+Import CellChat and LIANA <external_result_imports>
 ```
 
 ```{toctree}
-:maxdepth: 2
-:caption: DB-free CCC
+:hidden:
+:maxdepth: 1
+:caption: Analysis and visualization
 
-lr_resource_training
-dbfree_ccc
-dbfree_validation
-predictor_model_card
+Plot gallery <plotting_gallery>
+Trace a network <traceability>
+Trace a comparison <derived_traceability>
+Compare conditions <comparisons_v3>
+Spatial analysis <spatial_validation>
+Million-cell benchmark <million_cell_scaling>
 ```
 
 ```{toctree}
-:maxdepth: 2
+:hidden:
+:maxdepth: 1
+:caption: Protein sequences
+
+Choose a workflow <sequence>
+Rank pairs with ESM C <dbfree_ccc>
+Find BLASTP matches <sequence_alignment>
+Model scope <predictor_model_card>
+Spatial evaluation <dbfree_validation>
+```
+
+```{toctree}
+:hidden:
+:maxdepth: 1
 :caption: Reference
 
-api
+Python API <api>
+CellChat plot equivalents <cellchat_visual_coverage>
+Reproduce examples <reproducibility>
+Model architecture <dbfree_architecture>
+Training resources <lr_resource_training>
+Animal models <dbfree_v1_training>
 ```

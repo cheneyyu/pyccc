@@ -1,13 +1,16 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import re
 import tarfile
 from pathlib import Path
 
 import pandas as pd
 
-from dbfree_validation_utils import load_manifest, manifest_results_dir, write_tsv
+from dbfree_validation_utils import load_manifest, manifest_results_dir, sha256_file, write_tsv
+from pyccc.lr_prediction import evaluate_lr_model_quality_gates
 from pyccc.model_resources import resolve_dbfree_model_path
 
 
@@ -92,10 +95,13 @@ REQUIRED_LEGEND_PHRASES = (
 REQUIRED_MODEL_CARD_SUMMARY_COLUMNS = (
     "embedding_model_name",
     "embedding_model_revision",
+    "embedding_model_weight_sha256",
     "role_model_path",
     "role_model_checksum16",
+    "role_model_card_checksum16",
     "pair_model_path",
     "pair_model_checksum16",
+    "pair_model_card_checksum16",
     "density_prior_path",
     "density_prior_checksum16",
     "training_resources",
@@ -104,6 +110,14 @@ REQUIRED_MODEL_CARD_SUMMARY_COLUMNS = (
     "validation_split_summary",
     "negative_sampling_strategy",
 )
+MODEL_ARTIFACT_CHECKSUMS = (
+    ("role_model_checksum16", "role_model.joblib", "role"),
+    ("role_model_card_checksum16", "model_card.json", "role"),
+    ("pair_model_checksum16", "lr_link_model.joblib", "pair"),
+    ("pair_model_card_checksum16", "model_card.json", "pair"),
+    ("density_prior_checksum16", "density_prior.tsv", "pair"),
+)
+VALIDATED_ARTIFACT_STATUS = "validated"
 
 
 def main() -> None:
@@ -111,6 +125,11 @@ def main() -> None:
     parser.add_argument("--manifest", action="append", required=True)
     parser.add_argument("--results-dir", default=None)
     parser.add_argument("--figures-dir", default="figures")
+    parser.add_argument(
+        "--report-out",
+        default=None,
+        help="Write the report here instead of replacing <results-dir>/acceptance_report.tsv.",
+    )
     args = parser.parse_args()
 
     rows = []
@@ -121,9 +140,10 @@ def main() -> None:
     rows.extend(_global_rows(Path(args.results_dir or "results/dbfree_validation"), Path(args.figures_dir)))
     report = pd.DataFrame(rows)
     output_root = Path(args.results_dir or "results/dbfree_validation")
-    write_tsv(report, output_root / "acceptance_report.tsv")
+    report_path = Path(args.report_out) if args.report_out else output_root / "acceptance_report.tsv"
+    write_tsv(report, report_path)
     if not bool(report["passed"].all()):
-        raise SystemExit("DB-free validation acceptance gates are not all passing. See acceptance_report.tsv.")
+        raise SystemExit(f"DB-free validation acceptance gates are not all passing. See {report_path}.")
 
 
 def _dataset_rows(manifest: dict[str, object], results_dir: Path) -> list[dict[str, object]]:
@@ -282,29 +302,98 @@ def _model_artifact_gates(manifest: dict[str, object], results_dir: Path) -> lis
     role_card = _read_json(_model_file(role_dir, "model_card.json"))
     pair_card = _read_json(_model_file(pair_dir, "model_card.json"))
     density = _read_density(_model_file(pair_dir, "density_prior.tsv"))
+    quality_passed, quality_evidence = _pair_model_quality_gate(cfg, pair_card)
     rows = [
         _gate(dataset, "model", "role_model_file_exists", _model_file(role_dir, "role_model.joblib").exists(), _artifact_evidence(cfg.get("role_model"), role_dir, "role_model.joblib")),
         _gate(dataset, "model", "role_model_card_exists", role_card is not None, _artifact_evidence(cfg.get("role_model"), role_dir, "model_card.json")),
+        _gate(
+            dataset,
+            "model",
+            "role_model_artifact_status_validated",
+            _artifact_status_is_validated(role_card),
+            _artifact_status_evidence(role_card),
+        ),
         _gate(dataset, "model", "role_model_is_lightgbm", _card_value(role_card, "classifier") == "lightgbm", f"classifier={_card_value(role_card, 'classifier')}"),
+        _gate(
+            dataset,
+            "model",
+            "role_model_type_is_localization_v1",
+            _card_value(role_card, "model_type") == "protein_localization_classifier",
+            f"model_type={_card_value(role_card, 'model_type')}",
+        ),
+        _gate(
+            dataset,
+            "model",
+            "role_model_quality_gate_passed",
+            isinstance(role_card, dict) and role_card.get("quality_gate_passed") is True,
+            f"quality_gate_passed={_card_value(role_card, 'quality_gate_passed')}",
+        ),
+        _gate(
+            dataset,
+            "model",
+            "role_model_uses_independent_localization_labels",
+            isinstance(role_card, dict)
+            and role_card.get("localization_labels_independent") is True
+            and _card_value(role_card, "role_label_source") == "independent_localization_evidence",
+            (
+                f"localization_labels_independent={_card_value(role_card, 'localization_labels_independent')};"
+                f"role_label_source={_card_value(role_card, 'role_label_source')}"
+            ),
+        ),
+        _gate(
+            dataset,
+            "model",
+            "role_model_does_not_use_lr_endpoint_labels",
+            isinstance(role_card, dict) and role_card.get("lr_endpoint_labels_used") is False,
+            f"lr_endpoint_labels_used={_card_value(role_card, 'lr_endpoint_labels_used')}",
+        ),
         _gate(dataset, "model", "role_model_uses_esmc300m", _embedding_model_is_esmc300m(role_card), _embedding_evidence(role_card)),
         _gate(dataset, "model", "pair_model_file_exists", _model_file(pair_dir, "lr_link_model.joblib").exists(), _artifact_evidence(cfg.get("pair_model"), pair_dir, "lr_link_model.joblib")),
         _gate(dataset, "model", "pair_model_card_exists", pair_card is not None, _artifact_evidence(cfg.get("pair_model"), pair_dir, "model_card.json")),
+        _gate(
+            dataset,
+            "model",
+            "pair_model_artifact_status_validated",
+            _artifact_status_is_validated(pair_card),
+            _artifact_status_evidence(pair_card),
+        ),
         _gate(dataset, "model", "pair_model_is_lightgbm", _card_value(pair_card, "model_type") == "lightgbm", f"model_type={_card_value(pair_card, 'model_type')}"),
         _gate(dataset, "model", "pair_model_uses_esmc300m", _embedding_model_is_esmc300m(pair_card), _embedding_evidence(pair_card)),
         _gate(dataset, "model", "pair_model_training_metadata_present", _pair_training_metadata_present(pair_card), _pair_training_evidence(pair_card)),
+        _gate(dataset, "model", "pair_model_quality_gates_pass", quality_passed, quality_evidence),
         _gate(dataset, "model", "density_prior_table_exists", density is not None and not density.empty, _artifact_evidence(cfg.get("pair_model"), pair_dir, "density_prior.tsv")),
         _gate(dataset, "model", "density_prior_has_manifest_clade", _density_has_clade(density, str(manifest.get("clade", ""))), f"clade={manifest.get('clade', '')}"),
         _gate(dataset, "model", "validation_model_card_summary_exists", (results_dir / "validation_model_card.tsv").exists(), str(results_dir / "validation_model_card.tsv")),
     ]
     if (results_dir / "validation_model_card.tsv").exists():
-        summary = pd.read_csv(results_dir / "validation_model_card.tsv", sep="\t")
+        summary_path = results_dir / "validation_model_card.tsv"
+        try:
+            summary = pd.read_csv(summary_path, sep="\t")
+            summary_error = ""
+        except (OSError, UnicodeError, pd.errors.EmptyDataError, pd.errors.ParserError) as exc:
+            summary = pd.DataFrame()
+            summary_error = f"unreadable={type(exc).__name__}:{exc}"
         rows.append(
             _gate(
                 dataset,
                 "model",
                 "validation_model_card_has_checksums",
                 _summary_checksums_present(summary),
-                _summary_checksum_evidence(summary),
+                summary_error or _summary_checksum_evidence(summary),
+            )
+        )
+        checksums_match, checksum_evidence = _summary_checksums_match(
+            summary,
+            role_dir=role_dir,
+            pair_dir=pair_dir,
+        )
+        rows.append(
+            _gate(
+                dataset,
+                "model",
+                "validation_model_card_checksums_match",
+                checksums_match,
+                summary_error or checksum_evidence,
             )
         )
         rows.append(
@@ -313,13 +402,82 @@ def _model_artifact_gates(manifest: dict[str, object], results_dir: Path) -> lis
                 "model",
                 "validation_model_card_summary_complete",
                 _summary_model_card_complete(summary),
-                _summary_model_card_evidence(summary),
+                summary_error or _summary_model_card_evidence(summary),
+            )
+        )
+        weight_matches, weight_evidence = _summary_embedding_weight_matches(
+            summary,
+            role_card=role_card,
+            pair_card=pair_card,
+        )
+        rows.append(
+            _gate(
+                dataset,
+                "model",
+                "validation_embedding_weight_matches_model_cards",
+                weight_matches,
+                summary_error or weight_evidence,
             )
         )
     else:
         rows.append(_gate(dataset, "model", "validation_model_card_has_checksums", False, str(results_dir / "validation_model_card.tsv")))
+        rows.append(_gate(dataset, "model", "validation_model_card_checksums_match", False, str(results_dir / "validation_model_card.tsv")))
         rows.append(_gate(dataset, "model", "validation_model_card_summary_complete", False, str(results_dir / "validation_model_card.tsv")))
+        rows.append(
+            _gate(
+                dataset,
+                "model",
+                "validation_embedding_weight_matches_model_cards",
+                False,
+                str(results_dir / "validation_model_card.tsv"),
+            )
+        )
     return rows
+
+
+def _pair_model_quality_gate(
+    prediction_cfg: dict[str, object],
+    pair_card: dict[str, object] | None,
+) -> tuple[bool, str]:
+    if not isinstance(pair_card, dict) or not pair_card:
+        return False, "missing model_card.json"
+    artifact_status = str(pair_card.get("artifact_status", "")).strip()
+    if artifact_status != VALIDATED_ARTIFACT_STATUS:
+        return False, f"artifact_status={artifact_status or 'missing'}; required={VALIDATED_ARTIFACT_STATUS}"
+    if pair_card.get("quality_gate_passed") is not True:
+        return False, f"quality_gate_passed={pair_card.get('quality_gate_passed', 'missing')}; required=true"
+    configured = prediction_cfg.get("quality_gates", {})
+    quality_cfg = dict(configured) if isinstance(configured, dict) else {}
+    required_splits = tuple(
+        str(value)
+        for value in quality_cfg.get(
+            "required_splits",
+            ("leave_species_out", "leave_resource_out", "leave_family_out"),
+        )
+    )
+    required_baselines = tuple(
+        str(value)
+        for value in quality_cfg.get(
+            "required_baselines",
+            ("degree_prior", "embedding_cosine", "expression_only", "role_only", "density_matched_random", "random"),
+        )
+    )
+    gates = evaluate_lr_model_quality_gates(
+        pair_card,
+        required_splits=required_splits,
+        required_baselines=required_baselines,
+        min_pr_auc_delta=float(quality_cfg.get("min_pr_auc_delta", 0.0)),
+        top_k=quality_cfg.get("top_k"),
+        min_top_k_delta=quality_cfg.get("min_top_k_delta"),
+    )
+    failed = gates.loc[~gates["passed"].astype(bool)]
+    if failed.empty:
+        return True, f"splits={','.join(required_splits)}; baselines={','.join(required_baselines)}"
+    examples = [
+        f"{row.split}/{row.baseline or 'split'}:{row.reason}"
+        for row in failed.head(8).itertuples(index=False)
+    ]
+    return False, "; ".join(examples)
 
 
 def _resolve_optional_model_dir(value: object, *, expected_file: str) -> Path | None:
@@ -363,6 +521,15 @@ def _card_value(card: dict[str, object] | None, key: str) -> str:
     if not isinstance(card, dict):
         return ""
     return str(card.get(key, ""))
+
+
+def _artifact_status_is_validated(card: dict[str, object] | None) -> bool:
+    return isinstance(card, dict) and str(card.get("artifact_status", "")).strip() == VALIDATED_ARTIFACT_STATUS
+
+
+def _artifact_status_evidence(card: dict[str, object] | None) -> str:
+    status = str(card.get("artifact_status", "")).strip() if isinstance(card, dict) else ""
+    return f"artifact_status={status or 'missing'}; required={VALIDATED_ARTIFACT_STATUS}"
 
 
 def _embedding_model_is_esmc300m(card: dict[str, object] | None) -> bool:
@@ -416,8 +583,46 @@ def _density_has_clade(density: pd.DataFrame | None, clade: str) -> bool:
 
 
 def _summary_checksums_present(summary: pd.DataFrame) -> bool:
-    required = ("role_model_checksum16", "pair_model_checksum16", "density_prior_checksum16")
-    return all(col in summary and summary[col].fillna("").astype(str).str.len().gt(0).all() for col in required)
+    if summary.empty:
+        return False
+    return all(
+        col in summary
+        and summary[col]
+        .fillna("")
+        .astype(str)
+        .map(lambda value: re.fullmatch(r"[0-9a-fA-F]{16}", value) is not None)
+        .all()
+        for col, _file_name, _kind in MODEL_ARTIFACT_CHECKSUMS
+    )
+
+
+def _summary_checksums_match(
+    summary: pd.DataFrame,
+    *,
+    role_dir: Path | None,
+    pair_dir: Path | None,
+) -> tuple[bool, str]:
+    """Recompute the SHA-256 prefixes recorded by the validation runner."""
+
+    if len(summary) != 1:
+        return False, f"summary_rows={len(summary)}; required=1"
+    row = summary.iloc[0]
+    directories = {"role": role_dir, "pair": pair_dir}
+    parts: list[str] = []
+    passed = True
+    for column, file_name, kind in MODEL_ARTIFACT_CHECKSUMS:
+        directory = directories[kind]
+        path = directory / file_name if directory is not None else None
+        raw_recorded = row.get(column, "")
+        recorded = str(raw_recorded if pd.notna(raw_recorded) else "").strip().lower()
+        actual = sha256_file(path)[:16] if path is not None and path.is_file() else ""
+        matches = bool(re.fullmatch(r"[0-9a-f]{16}", recorded) and actual and recorded == actual)
+        passed = passed and matches
+        if matches:
+            parts.append(f"{column}=ok")
+        else:
+            parts.append(f"{column}=recorded:{recorded or 'missing'},actual:{actual or 'missing'}")
+    return bool(passed), "; ".join(parts)
 
 
 def _summary_model_card_complete(summary: pd.DataFrame) -> bool:
@@ -439,9 +644,36 @@ def _summary_model_card_evidence(summary: pd.DataFrame) -> str:
     return "missing=" + ",".join(missing) + "; empty=" + ",".join(empty)
 
 
+def _summary_embedding_weight_matches(
+    summary: pd.DataFrame,
+    *,
+    role_card: dict[str, object] | None,
+    pair_card: dict[str, object] | None,
+) -> tuple[bool, str]:
+    recorded = ""
+    if len(summary) == 1 and "embedding_model_weight_sha256" in summary:
+        value = summary["embedding_model_weight_sha256"].iloc[0]
+        recorded = str(value if pd.notna(value) else "").strip().lower()
+    role = _embedding_card_first_value(role_card, "model_weight_sha256").lower()
+    pair = _embedding_card_first_value(pair_card, "model_weight_sha256").lower()
+    passed = len(summary) == 1 and all(re.fullmatch(r"[0-9a-f]{64}", value) for value in (recorded, role, pair))
+    passed = bool(passed and recorded == role == pair)
+    return passed, f"recorded={recorded or 'missing'}; role_card={role or 'missing'}; pair_card={pair or 'missing'}"
+
+
+def _embedding_card_first_value(card: dict[str, object] | None, key: str) -> str:
+    if not isinstance(card, dict):
+        return ""
+    embedding = card.get("embedding_model", {})
+    if not isinstance(embedding, dict):
+        return ""
+    values = [str(value).strip() for value in _as_list(embedding.get(key)) if str(value).strip()]
+    return values[0] if len(set(values)) == 1 and values else ""
+
+
 def _summary_checksum_evidence(summary: pd.DataFrame) -> str:
     parts = []
-    for col in ("role_model_checksum16", "pair_model_checksum16", "density_prior_checksum16"):
+    for col, _file_name, _kind in MODEL_ARTIFACT_CHECKSUMS:
         value = summary[col].iloc[0] if col in summary and not summary.empty else ""
         parts.append(f"{col}={value}")
     return "; ".join(parts)
@@ -573,7 +805,7 @@ def _distance_decay_design_gate(dataset: str, results_dir: Path) -> dict[str, ob
     if not path.exists():
         return _gate(dataset, "spatial", "distance_decay_controls_present", False, str(path))
     try:
-        decay = pd.read_csv(path, sep="\t")
+        decay = pd.read_csv(path, sep="\t", low_memory=False)
     except pd.errors.EmptyDataError:
         return _gate(dataset, "spatial", "distance_decay_controls_present", False, "empty table")
     if decay.empty or "validation_strategy" not in decay:
@@ -634,29 +866,53 @@ def _source_tarball_gate(results_root: Path, figures_dir: Path) -> dict[str, obj
     path = figures_dir / "dbfree_spatial_validation_main_source_tables.tar.gz"
     if not path.exists():
         return _gate("global", "reproducibility", "source_tables_tarball_complete", False, str(path))
-    try:
-        with tarfile.open(path, "r:gz") as archive:
-            names = set(archive.getnames())
-    except tarfile.TarError as exc:
-        return _gate("global", "reproducibility", "source_tables_tarball_complete", False, str(exc))
     required = {
-        "baseline_comparison.tsv",
-        "baseline_topk_enrichment.tsv",
-        "baseline_section_delta.tsv",
-        "baseline_section_delta_summary.tsv",
+        "baseline_comparison.tsv": results_root / "baseline_comparison.tsv",
+        "baseline_topk_enrichment.tsv": results_root / "baseline_topk_enrichment.tsv",
+        "baseline_section_delta.tsv": results_root / "baseline_section_delta.tsv",
+        "baseline_section_delta_summary.tsv": results_root / "baseline_section_delta_summary.tsv",
     }
     for dataset_dir in _dataset_result_dirs(results_root):
         dataset = dataset_dir.name
         required.update(
             {
-                f"{dataset}/spatial_validation_summary.tsv",
-                f"{dataset}/spatial_validation_top_k_enrichment.tsv",
-                f"{dataset}/spatial_validation_distance_decay.tsv",
-                f"{dataset}/validation_model_card.tsv",
+                f"{dataset}/spatial_validation_summary.tsv": dataset_dir / "spatial_validation_summary.tsv",
+                f"{dataset}/spatial_validation_top_k_enrichment.tsv": dataset_dir / "spatial_validation_top_k_enrichment.tsv",
+                f"{dataset}/spatial_validation_distance_decay.tsv": dataset_dir / "spatial_validation_distance_decay.tsv",
+                f"{dataset}/validation_model_card.tsv": dataset_dir / "validation_model_card.tsv",
             }
         )
-    missing = sorted(required - names)
-    return _gate("global", "reproducibility", "source_tables_tarball_complete", not missing, "missing=" + ",".join(missing))
+    missing_current = sorted(name for name, source in required.items() if not source.is_file())
+    try:
+        with tarfile.open(path, "r:gz") as archive:
+            members_by_name: dict[str, list[tarfile.TarInfo]] = {}
+            for member in archive.getmembers():
+                if member.isfile():
+                    members_by_name.setdefault(member.name, []).append(member)
+            missing_archive = sorted(set(required) - set(members_by_name))
+            duplicates = sorted(name for name, members in members_by_name.items() if name in required and len(members) != 1)
+            content_mismatch: list[str] = []
+            for name, source in required.items():
+                members = members_by_name.get(name, [])
+                if not source.is_file() or len(members) != 1:
+                    continue
+                handle = archive.extractfile(members[0])
+                if handle is None:
+                    content_mismatch.append(name)
+                    continue
+                digest = hashlib.sha256()
+                for block in iter(lambda: handle.read(1024 * 1024), b""):
+                    digest.update(block)
+                if digest.hexdigest() != sha256_file(source):
+                    content_mismatch.append(name)
+    except tarfile.TarError as exc:
+        return _gate("global", "reproducibility", "source_tables_tarball_complete", False, str(exc))
+    passed = not missing_current and not missing_archive and not duplicates and not content_mismatch
+    evidence = (
+        f"missing_current={','.join(missing_current)}; missing_archive={','.join(missing_archive)}; "
+        f"duplicate_members={','.join(duplicates)}; content_mismatch={','.join(sorted(content_mismatch))}"
+    )
+    return _gate("global", "reproducibility", "source_tables_tarball_complete", passed, evidence)
 
 
 def _baseline_tables_gate(results_root: Path) -> dict[str, object]:

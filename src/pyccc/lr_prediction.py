@@ -7,10 +7,11 @@ from typing import Iterable, Sequence
 
 import numpy as np
 import pandas as pd
-from scipy import sparse
 
+from .dbfree_candidates import _candidate_list, generate_lr_candidates_dbfree
 from .density import build_predicted_lr_table, estimate_lr_density_prior
 from .embeddings import ESMC_300M_MODEL_NAME, embed_proteins_esmc
+from .lr_alignment import LRAlignment
 from .model_resources import DEFAULT_DBFREE_PAIR_MODEL, DEFAULT_DBFREE_ROLE_MODEL, resolve_dbfree_model_path
 from .pair_features import make_lr_pair_features
 from .roles import predict_protein_roles
@@ -18,84 +19,7 @@ from .sequence import load_cds_translations, load_protein_fasta, match_expressio
 
 
 DBFREE_STACK_NAME = "esmc300m_lgbm_role_classifiers_lgbm_pair_ranker_clade_density_v0"
-
-
-def generate_lr_candidates_dbfree(
-    adata,
-    proteins: pd.DataFrame,
-    roles: pd.DataFrame,
-    *,
-    embeddings: pd.DataFrame | None = None,
-    gene_id_key: str | None = None,
-    expression_min_fraction: float = 0.02,
-    ligand_role_min: float = 0.30,
-    receptor_role_min: float = 0.30,
-    max_ligands: int = 3000,
-    max_receptors: int = 3000,
-    max_candidate_pairs: int = 5_000_000,
-    nearest_neighbor_pairs: int = 0,
-    nearest_neighbors_per_ligand: int = 10,
-    ligand_candidates: str | Path | Sequence[str] | None = None,
-    receptor_candidates: str | Path | Sequence[str] | None = None,
-) -> pd.DataFrame:
-    """Generate role-, expression-, and optional embedding-neighbor LR pairs."""
-
-    if max_candidate_pairs < 1:
-        raise ValueError("`max_candidate_pairs` must be at least 1.")
-    if nearest_neighbor_pairs < 0:
-        raise ValueError("`nearest_neighbor_pairs` must be non-negative.")
-    if nearest_neighbors_per_ligand < 1:
-        raise ValueError("`nearest_neighbors_per_ligand` must be at least 1.")
-    if nearest_neighbor_pairs and embeddings is None:
-        raise ValueError("`embeddings` is required when `nearest_neighbor_pairs` is greater than 0.")
-    expressed = _expressed_gene_fractions(adata, gene_id_key=gene_id_key)
-    expressed = expressed[expressed["expression_fraction"] >= expression_min_fraction]
-    role_frame = roles.merge(proteins[["gene_id", "protein_id"]], on=["gene_id", "protein_id"], how="inner")
-    role_frame = role_frame.merge(expressed, on="gene_id", how="inner")
-    if ligand_candidates is not None:
-        ligands = role_frame[role_frame["gene_id"].isin(_candidate_list(ligand_candidates))].copy()
-    else:
-        ligands = role_frame[role_frame["ligand_like_score"].astype(float) >= ligand_role_min].copy()
-    if receptor_candidates is not None:
-        receptors = role_frame[role_frame["gene_id"].isin(_candidate_list(receptor_candidates))].copy()
-    else:
-        receptors = role_frame[role_frame["receptor_like_score"].astype(float) >= receptor_role_min].copy()
-    ligands = ligands.sort_values(["ligand_like_score", "expression_fraction"], ascending=False).head(max_ligands)
-    receptors = receptors.sort_values(["receptor_like_score", "expression_fraction"], ascending=False).head(max_receptors)
-    if ligands.empty or receptors.empty:
-        raise ValueError("No ligand or receptor candidates remain after role/expression filtering.")
-    neighbor_ligands = ligands.copy()
-    neighbor_receptors = receptors.copy()
-    total = len(ligands) * len(receptors)
-    neighbor_budget = min(int(nearest_neighbor_pairs), int(max_candidate_pairs))
-    cross_product_budget = max(0, int(max_candidate_pairs) - neighbor_budget)
-    if total > cross_product_budget:
-        keep_receptors = (
-            max(1, cross_product_budget // max(len(ligands), 1))
-            if cross_product_budget > 0
-            else 0
-        )
-        receptors = receptors.head(keep_receptors)
-    rows = []
-    if cross_product_budget > 0:
-        for lig in ligands.itertuples(index=False):
-            for rec in receptors.itertuples(index=False):
-                if str(lig.gene_id) == str(rec.gene_id):
-                    continue
-                rows.append(_candidate_row(lig, rec, strategy="role_expression_cross_product"))
-    if neighbor_budget > 0:
-        rows.extend(
-            _embedding_nearest_neighbor_candidate_rows(
-                neighbor_ligands,
-                neighbor_receptors,
-                embeddings,
-                top_pairs=neighbor_budget,
-                neighbors_per_ligand=nearest_neighbors_per_ligand,
-            )
-        )
-    if not rows:
-        raise ValueError("Candidate generation produced no non-self LR pairs.")
-    return _deduplicate_candidate_rows(rows).head(max_candidate_pairs)
+DBFREE_V1_STACK_NAME = "esmc300m_independent_localization_lgbm_pair_ranker_clade_density_v1"
 
 
 def train_lr_link_predictor(
@@ -214,6 +138,7 @@ def train_lr_link_predictor(
             "calibrator": calibration["calibrator"],
             "reference_pairs": reference["pairs"],
             "reference_features": reference["features"],
+            "entity_key": ["species", "gene_id"] if "species" in embeddings and "species" in pairs else ["gene_id"],
         },
         output / "lr_link_model.joblib",
     )
@@ -229,6 +154,9 @@ def train_lr_link_predictor(
         "validation_feature_encoder_fit": "train_split_only",
         "calibration_method": calibration["method"],
         "calibration_metrics": calibration["metrics"],
+        "calibration_target": "rank score under sampled pseudo-negative distribution",
+        "entity_key": ["species", "gene_id"] if "species" in embeddings and "species" in pairs else ["gene_id"],
+        "exact_pair_identity_deduplicated": True,
         "validation_splits": list(validation_splits),
         "metrics": metrics,
         "training_resources": training_metadata["training_resources"],
@@ -354,17 +282,32 @@ def score_lr_candidates(
     *,
     model: str | Path = "heuristic",
     batch_size: int = 200000,
+    annotate_nearest_reference: bool = True,
 ) -> pd.DataFrame:
-    """Score candidate LR pairs with a trained model or deterministic heuristic."""
+    """Score candidate LR pairs with a trained model or deterministic heuristic.
 
+    ``annotate_nearest_reference=False`` avoids the expensive exact-reference
+    search. The end-to-end predictor uses this mode and annotates only the
+    density-selected LR rows.
+    """
+
+    if int(batch_size) < 1:
+        raise ValueError("`batch_size` must be at least 1.")
     pairs = candidate_pairs.copy()
+    if pairs.empty:
+        raise ValueError("Candidate pair table is empty.")
+    candidate_report = dict(candidate_pairs.attrs.get("candidate_generation", {}))
     if str(model) == "heuristic":
         out = pairs.copy()
         out["model_score"] = _heuristic_pair_scores(out, embeddings)
         out["calibrated_probability"] = out["model_score"]
+        out["calibrated_rank_score"] = out["model_score"]
         out["model_name"] = "heuristic_fixture"
         out["warning"] = _append_warning(out.get("warning", pd.Series([""] * len(out))), ["heuristic_pair_ranker"])
-        return out.sort_values("model_score", ascending=False).reset_index(drop=True)
+        out = out.sort_values("model_score", ascending=False).reset_index(drop=True)
+        if candidate_report:
+            out.attrs["candidate_generation"] = candidate_report
+        return out
 
     from joblib import load
 
@@ -376,9 +319,45 @@ def score_lr_candidates(
         features = make_lr_pair_features(chunk, embeddings, encoder=payload["feature_encoder"], pca_model=payload.get("pca_model"))
         chunk["model_score"] = _predict_scores(payload["model"], features.X)
         chunk["calibrated_probability"] = _apply_calibrator(payload.get("calibrator"), chunk["model_score"].to_numpy(dtype=float))
-        chunk = _annotate_nearest_reference(chunk, features.X, payload)
+        chunk["calibrated_rank_score"] = chunk["calibrated_probability"]
+        if annotate_nearest_reference:
+            chunk = _annotate_nearest_reference(chunk, features.X, payload)
         rows.append(chunk)
-    return pd.concat(rows, ignore_index=True).sort_values("model_score", ascending=False).reset_index(drop=True)
+    out = pd.concat(rows, ignore_index=True).sort_values("model_score", ascending=False).reset_index(drop=True)
+    if candidate_report:
+        out.attrs["candidate_generation"] = candidate_report
+    return out
+
+
+def _annotate_selected_lr_references(
+    selected_pairs: pd.DataFrame,
+    embeddings: pd.DataFrame,
+    *,
+    model: str | Path,
+    batch_size: int = 50000,
+) -> pd.DataFrame:
+    """Attach nearest-reference provenance after density selection."""
+
+    if selected_pairs.empty or str(model) == "heuristic":
+        return selected_pairs.copy()
+    if int(batch_size) < 1:
+        raise ValueError("`batch_size` must be at least 1.")
+
+    from joblib import load
+
+    model_path = resolve_dbfree_model_path(model, expected_file="lr_link_model.joblib")
+    payload = load(model_path / "lr_link_model.joblib")
+    rows = []
+    for start in range(0, len(selected_pairs), int(batch_size)):
+        chunk = selected_pairs.iloc[start : start + int(batch_size)].copy()
+        features = make_lr_pair_features(
+            chunk,
+            embeddings,
+            encoder=payload["feature_encoder"],
+            pca_model=payload.get("pca_model"),
+        )
+        rows.append(_annotate_nearest_reference(chunk, features.X, payload))
+    return pd.concat(rows, ignore_index=True)
 
 
 def predict_lr_dbfree(
@@ -405,10 +384,27 @@ def predict_lr_dbfree(
     embedding_backend: str = "auto",
     embedding_model_name: str = ESMC_300M_MODEL_NAME,
     embedding_model_revision: str | None = None,
+    embedding_batch_size: int = 8,
+    embedding_device: str = "auto",
+    embedding_max_sequence_length: int | None = 2048,
+    score_batch_size: int = 50000,
+    annotate_nearest_reference: bool = True,
+    sequence_alignment: LRAlignment | None = None,
     allow_fixture_models: bool = False,
+    min_gene_match_fraction: float = 0.0,
+    expression_layer: str | None = None,
+    expression_use_raw: bool = False,
+    expression_groupby: str | None = None,
+    expression_min_fraction: float = 0.02,
+    ligand_role_min: float = 0.30,
+    receptor_role_min: float = 0.30,
+    max_ligands: int = 3000,
+    max_receptors: int = 3000,
+    max_candidate_pairs: int = 5_000_000,
+    nearest_neighbor_pairs: int = 0,
+    nearest_neighbors_per_ligand: int = 10,
     ligand_candidates: str | Path | Sequence[str] | None = None,
     receptor_candidates: str | Path | Sequence[str] | None = None,
-    **candidate_kwargs,
 ):
     """Predict a target-species candidate LR table, then return CellChatDB.
 
@@ -417,7 +413,18 @@ def predict_lr_dbfree(
     ``cds_sequence_key`` in ``adata.var``. CDS inputs are translated before
     embedding. When sequence columns live in ``adata.var``, ``gene_id_key``
     controls which expression gene IDs are attached to those sequences.
+
+    A precomputed ``sequence_alignment`` must match ``species_name`` (case insensitive).
+    Its annotations are appended after pair selection and reference annotation.
+    They have no effect on model scores, density ranks or selection.
     """
+
+    if sequence_alignment is not None:
+        aligned_species = getattr(sequence_alignment, "species", None)
+        if not isinstance(aligned_species, str) or not aligned_species.strip() or aligned_species.strip().lower() != str(species_name).strip().lower():
+            raise ValueError(
+                f"`sequence_alignment.species` ({aligned_species!r}) must match `species_name` ({species_name!r})."
+            )
 
     sequence_sources = {
         "cds_fasta": cds_fasta,
@@ -429,11 +436,12 @@ def predict_lr_dbfree(
     if len(provided_sources) != 1:
         raise ValueError("Provide exactly one of `cds_fasta`, `protein_fasta`, `cds_sequence_key`, or `protein_sequence_key`.")
     role_model_bypassed = _role_model_bypassed(role_model, ligand_candidates, receptor_candidates)
-    _validate_dbfree_prediction_stack(
+    domain_status = _validate_dbfree_prediction_stack(
         model=model,
         role_model=role_model,
         role_model_bypassed=role_model_bypassed,
         density_prior=density_prior,
+        species_hint=species_hint,
         embedding_backend=embedding_backend,
         embedding_model_name=embedding_model_name,
         allow_fixture_models=allow_fixture_models,
@@ -448,45 +456,129 @@ def predict_lr_dbfree(
         protein_id_key=protein_id_key,
         transcript_id_key=transcript_id_key,
     )
-    gene_match = match_expression_genes(adata, proteins, gene_id_key=gene_id_key)
+    if "valid_translation" in proteins:
+        valid_sequence_mask = proteins["valid_translation"].fillna(False).astype(bool)
+    else:
+        valid_sequence_mask = proteins["protein_sequence"].fillna("").astype(str).str.len().gt(0)
+    invalid_sequence_count = int((~valid_sequence_mask).sum())
+    valid_proteins = proteins.loc[valid_sequence_mask].copy()
+    if valid_proteins.empty:
+        raise ValueError("No valid target protein sequences remain after sequence QC.")
+    gene_match = match_expression_genes(
+        adata,
+        valid_proteins,
+        gene_id_key=gene_id_key,
+        use_raw=expression_use_raw,
+    )
     gene_match_summary = _gene_match_summary(gene_match)
+    if not 0.0 <= float(min_gene_match_fraction) <= 1.0:
+        raise ValueError("`min_gene_match_fraction` must be in [0, 1].")
+    match_fraction = gene_match_summary["n_matched_genes"] / max(gene_match_summary["n_expression_genes"], 1)
+    if match_fraction < float(min_gene_match_fraction):
+        raise ValueError(
+            "Expression/protein gene match fraction "
+            f"{match_fraction:.3f} is below `min_gene_match_fraction={float(min_gene_match_fraction):.3f}`."
+        )
+    matched_gene_ids = set(
+        gene_match.loc[
+            gene_match["in_expression"].astype(bool) & gene_match["in_proteins"].astype(bool),
+            "gene_id",
+        ].astype(str)
+    )
+    prediction_proteins = valid_proteins[valid_proteins["gene_id"].astype(str).isin(matched_gene_ids)].copy()
+    if prediction_proteins.empty:
+        raise ValueError("No target proteins match the selected expression gene universe.")
     emb = embed_proteins_esmc(
-        proteins,
+        prediction_proteins,
         model_name=embedding_model_name,
         model_revision=embedding_model_revision,
         cache_dir=Path(cache_dir) / "esmc" if cache_dir is not None else None,
         backend=embedding_backend,
+        batch_size=embedding_batch_size,
+        device=embedding_device,
+        max_sequence_length=embedding_max_sequence_length,
+    )
+    resolved_embedding_revisions = sorted(
+        {str(value) for value in emb.get("model_revision", pd.Series(dtype=str)).fillna("").astype(str) if str(value)}
+    )
+    embedding_revision_statuses = sorted(
+        {str(value) for value in emb.get("model_revision_status", pd.Series(dtype=str)).fillna("").astype(str) if str(value)}
+    )
+    resolved_embedding_revision = ";".join(resolved_embedding_revisions)
+    embedding_revision_status = ";".join(embedding_revision_statuses)
+    resolved_embedding_weight_sha256s = sorted(
+        {
+            str(value)
+            for value in emb.get("model_weight_sha256", pd.Series(dtype=str)).fillna("").astype(str)
+            if str(value)
+        }
+    )
+    resolved_embedding_weight_sha256 = ";".join(resolved_embedding_weight_sha256s)
+    resolved_model = resolve_dbfree_model_path(model, expected_file="lr_link_model.joblib") if str(model) != "heuristic" else model
+    pair_metadata = _pair_model_metadata(resolved_model)
+    _validate_embedding_revision_compatibility(
+        training_revision=pair_metadata.get("embedding_model_revision", ""),
+        inference_revisions=resolved_embedding_revisions,
+        inference_revision_statuses=embedding_revision_statuses,
+        training_weight_sha256=pair_metadata.get("embedding_model_weight_sha256", ""),
+        inference_weight_sha256s=resolved_embedding_weight_sha256s,
+        allow_fixture_models=allow_fixture_models,
+        heuristic=str(resolved_model) == "heuristic",
     )
     roles = (
-        _explicit_candidate_roles(proteins, ligand_candidates, receptor_candidates)
+        _explicit_candidate_roles(prediction_proteins, ligand_candidates, receptor_candidates)
         if role_model_bypassed
-        else predict_protein_roles(proteins, emb, model=role_model)
+        else predict_protein_roles(prediction_proteins, emb, model=role_model)
     )
     candidates = generate_lr_candidates_dbfree(
         adata,
-        proteins,
+        prediction_proteins,
         roles,
         embeddings=emb,
         gene_id_key=gene_id_key,
+        expression_layer=expression_layer,
+        expression_use_raw=expression_use_raw,
+        expression_groupby=expression_groupby,
+        expression_min_fraction=expression_min_fraction,
+        ligand_role_min=ligand_role_min,
+        receptor_role_min=receptor_role_min,
+        max_ligands=max_ligands,
+        max_receptors=max_receptors,
+        max_candidate_pairs=max_candidate_pairs,
+        nearest_neighbor_pairs=nearest_neighbor_pairs,
+        nearest_neighbors_per_ligand=nearest_neighbors_per_ligand,
         ligand_candidates=ligand_candidates,
         receptor_candidates=receptor_candidates,
-        **candidate_kwargs,
     )
-    resolved_model = resolve_dbfree_model_path(model, expected_file="lr_link_model.joblib") if str(model) != "heuristic" else model
+    candidate_report = dict(candidates.attrs.get("candidate_generation", {}))
     resolved_role_model = (
         role_model
         if role_model_bypassed or str(role_model) == "heuristic"
         else resolve_dbfree_model_path(role_model, expected_file="role_model.joblib")
     )
-    scores = score_lr_candidates(candidates, emb, model=resolved_model)
-    resolved_density_prior = _auto_density_prior(density_prior, resolved_model)
-    pair_metadata = _pair_model_metadata(resolved_model)
+    role_provenance = _role_model_provenance_status(resolved_role_model, bypassed=role_model_bypassed)
+    scores = score_lr_candidates(
+        candidates,
+        emb,
+        model=resolved_model,
+        batch_size=score_batch_size,
+        annotate_nearest_reference=False,
+    )
+    del candidates
+    resolved_density_prior = _auto_density_prior(
+        density_prior,
+        resolved_model,
+        species_hint=species_hint,
+        strict=not allow_fixture_models,
+    )
+    resolved_stack_name = str(pair_metadata.get("model_stack") or DBFREE_STACK_NAME)
+    pair_quality = _pair_model_quality_status(resolved_model)
     resolved_embedding_backend = "hash" if embedding_backend == "hash" or str(embedding_model_name) in {"hash", "fake"} else "esmc"
     db = build_predicted_lr_table(
         scores,
         roles=roles,
         density_prior=resolved_density_prior,
-        species_hint=species_hint,
+        species_hint=str(domain_status["resolved_clade"] or species_hint),
         min_score=min_score,
         max_pairs=max_pairs,
         max_pairs_per_ligand=max_pairs_per_ligand,
@@ -494,42 +586,117 @@ def predict_lr_dbfree(
         allow_low_score_density_fill=allow_low_score_density_fill,
         model_name=pair_metadata["model_name"],
         model_version=pair_metadata["model_version"],
-        model_revision=embedding_model_revision or pair_metadata["model_revision"],
+        model_revision=pair_metadata["model_revision"],
         feature_encoder=pair_metadata["feature_encoder"],
         name=f"dbfree_predicted_{species_name}",
+        retain_scored_pairs=False,
     )
+    if annotate_nearest_reference and str(resolved_model) != "heuristic":
+        annotated = _annotate_selected_lr_references(
+            db.interactions,
+            emb,
+            model=resolved_model,
+            batch_size=min(int(score_batch_size), 50000),
+        )
+        reference_columns = (
+            "nearest_reference_ligand",
+            "nearest_reference_receptor",
+            "nearest_reference_lr",
+            "nearest_reference_species",
+            "nearest_reference_resource",
+            "nearest_reference_pathway",
+            "nearest_reference_distance",
+            "warning",
+        )
+        for column in reference_columns:
+            if column in annotated:
+                db.interactions[column] = annotated[column].to_numpy()
     db.metadata["proteins"] = proteins
     db.metadata["gene_match"] = gene_match
     db.metadata["gene_match_summary"] = gene_match_summary
     db.metadata["embeddings"] = emb
+    db.metadata["candidate_generation"] = candidate_report
     db.metadata["dbfree_model_stack"] = {
-        "stack_name": DBFREE_STACK_NAME,
+        "stack_name": resolved_stack_name,
         "embedding_model_name": embedding_model_name,
-        "embedding_model_revision": embedding_model_revision or "",
+        "embedding_model_revision": resolved_embedding_revision,
+        "embedding_model_revision_requested": embedding_model_revision or "",
+        "embedding_model_revision_status": embedding_revision_status,
+        "embedding_model_weight_sha256": resolved_embedding_weight_sha256,
         "embedding_backend": resolved_embedding_backend,
+        "embedding_batch_size": int(embedding_batch_size),
+        "embedding_device": embedding_device,
+        "embedding_max_sequence_length": embedding_max_sequence_length,
         "role_model": "explicit_candidates" if role_model_bypassed else str(resolved_role_model),
         "role_model_bypassed": bool(role_model_bypassed),
+        "role_label_source": role_provenance["role_label_source"],
+        "role_localization_labels_independent": role_provenance["localization_labels_independent"],
+        "role_candidate_policy": role_provenance["candidate_policy"],
         "pair_model": str(resolved_model),
         "pair_model_name": pair_metadata["model_name"],
+        "pair_model_version": pair_metadata["model_version"],
+        "pair_model_revision": pair_metadata["model_revision"],
+        "pair_model_artifact_status": pair_metadata["artifact_status"],
+        "species_name": species_name,
+        "species_hint_requested": species_hint,
+        "resolved_clade": domain_status["resolved_clade"],
+        "supported_clades": domain_status["supported_clades"],
         "sequence_source": sequence_source,
         "density_prior": "auto_from_pair_model" if isinstance(density_prior, str) and density_prior == "auto" else "user_supplied",
         "density_groupby": "clade",
+        "density_match_mode": domain_status["density_match_mode"],
         "allow_fixture_models": bool(allow_fixture_models),
+        "min_gene_match_fraction": float(min_gene_match_fraction),
+        "gene_match_fraction": float(match_fraction),
+        "n_embedded_proteins": int(len(prediction_proteins)),
+        "n_invalid_sequences_excluded": invalid_sequence_count,
+        "score_batch_size": int(score_batch_size),
+        "nearest_reference_scope": "selected_pairs" if annotate_nearest_reference else "disabled",
+        "pair_model_quality_passed": pair_quality["passed"],
+        "pair_model_quality_reason": pair_quality["reason"],
         **gene_match_summary,
     }
     summary = db.metadata.get("prediction_summary")
     if isinstance(summary, pd.DataFrame) and not summary.empty:
-        summary["model_stack"] = DBFREE_STACK_NAME
+        summary["model_stack"] = resolved_stack_name
         summary["embedding_model_name"] = embedding_model_name
-        summary["embedding_model_revision"] = embedding_model_revision or ""
+        summary["embedding_model_revision"] = resolved_embedding_revision
+        summary["embedding_model_revision_requested"] = embedding_model_revision or ""
+        summary["embedding_model_revision_status"] = embedding_revision_status
+        summary["embedding_model_weight_sha256"] = resolved_embedding_weight_sha256
         summary["embedding_backend"] = db.metadata["dbfree_model_stack"]["embedding_backend"]
+        summary["embedding_batch_size"] = int(embedding_batch_size)
+        summary["embedding_device"] = embedding_device
+        summary["embedding_max_sequence_length"] = embedding_max_sequence_length
         summary["role_model"] = "explicit_candidates" if role_model_bypassed else str(resolved_role_model)
         summary["role_model_bypassed"] = bool(role_model_bypassed)
+        summary["role_label_source"] = role_provenance["role_label_source"]
+        summary["role_localization_labels_independent"] = role_provenance["localization_labels_independent"]
+        summary["role_candidate_policy"] = role_provenance["candidate_policy"]
         summary["pair_model"] = str(resolved_model)
         summary["pair_model_name"] = pair_metadata["model_name"]
+        summary["pair_model_version"] = pair_metadata["model_version"]
+        summary["pair_model_revision"] = pair_metadata["model_revision"]
+        summary["pair_model_artifact_status"] = pair_metadata["artifact_status"]
+        summary["species_name"] = species_name
+        summary["species_hint_requested"] = species_hint
+        summary["resolved_clade"] = domain_status["resolved_clade"]
+        summary["supported_clades"] = ";".join(domain_status["supported_clades"])
         summary["sequence_source"] = sequence_source
         summary["density_groupby"] = "clade"
+        summary["density_match_mode"] = domain_status["density_match_mode"]
         summary["allow_fixture_models"] = bool(allow_fixture_models)
+        summary["gene_match_fraction"] = float(match_fraction)
+        summary["min_gene_match_fraction"] = float(min_gene_match_fraction)
+        summary["n_embedded_proteins"] = int(len(prediction_proteins))
+        summary["n_invalid_sequences_excluded"] = invalid_sequence_count
+        summary["score_batch_size"] = int(score_batch_size)
+        summary["nearest_reference_scope"] = "selected_pairs" if annotate_nearest_reference else "disabled"
+        summary["pair_model_quality_passed"] = pair_quality["passed"]
+        summary["pair_model_quality_reason"] = pair_quality["reason"]
+        for key, value in candidate_report.items():
+            if np.isscalar(value) or value is None:
+                summary[f"candidate_{key}"] = value
         for key, value in gene_match_summary.items():
             summary[key] = value
     extra_warnings = []
@@ -537,14 +704,37 @@ def predict_lr_dbfree(
         extra_warnings.append("heuristic_role_model")
     if role_model_bypassed:
         extra_warnings.append("explicit_candidate_role_bypass")
+    if not role_provenance["localization_labels_independent"] and not role_model_bypassed:
+        extra_warnings.append("role_localization_labels_are_endpoint_proxies")
     if resolved_embedding_backend == "hash":
         extra_warnings.append("hash_embedding_backend")
+    if "unresolved_package_alias" in embedding_revision_status:
+        extra_warnings.append("embedding_revision_unresolved")
     if gene_match_summary["n_expression_only_genes"] > 0:
         extra_warnings.append("unmatched_expression_genes")
     if gene_match_summary["n_protein_only_genes"] > 0:
         extra_warnings.append("unmatched_protein_genes")
+    if invalid_sequence_count > 0:
+        extra_warnings.append("invalid_protein_sequences_excluded")
+    if not pair_quality["passed"] and str(resolved_model) != "heuristic":
+        extra_warnings.append("pair_model_quality_gate_not_passed")
+    if pair_metadata["artifact_status"] == "legacy_retraining_required":
+        extra_warnings.append("legacy_model_retraining_required")
     if extra_warnings:
         _add_prediction_warnings(db, extra_warnings)
+    if sequence_alignment is not None:
+        pairs = db.interactions
+        annotated = sequence_alignment.annotate(pairs.copy(), ligand_col="ligand", receptor_col="receptor")
+        if (
+            not isinstance(annotated, pd.DataFrame)
+            or not annotated.columns.is_unique
+            or not pairs.columns.isin(annotated.columns).all()
+            or not annotated[pairs.columns].equals(pairs)
+        ):
+            raise ValueError("Sequence annotation must preserve selected LR rows, their order and existing columns.")
+        for column in annotated.columns:
+            if column not in pairs:
+                pairs[column] = annotated[column]
     return db
 
 
@@ -573,7 +763,22 @@ def compute_dbfree_communication(
     embedding_backend: str = "auto",
     embedding_model_name: str = ESMC_300M_MODEL_NAME,
     embedding_model_revision: str | None = None,
+    embedding_batch_size: int = 8,
+    embedding_device: str = "auto",
+    embedding_max_sequence_length: int | None = 2048,
+    score_batch_size: int = 50000,
+    annotate_nearest_reference: bool = True,
+    sequence_alignment: LRAlignment | None = None,
     allow_fixture_models: bool = False,
+    min_gene_match_fraction: float = 0.0,
+    expression_min_fraction: float = 0.02,
+    ligand_role_min: float = 0.30,
+    receptor_role_min: float = 0.30,
+    max_ligands: int = 3000,
+    max_receptors: int = 3000,
+    max_candidate_pairs: int = 5_000_000,
+    nearest_neighbor_pairs: int = 0,
+    nearest_neighbors_per_ligand: int = 10,
     ligand_candidates: str | Path | Sequence[str] | None = None,
     receptor_candidates: str | Path | Sequence[str] | None = None,
     condition_key: str | None = None,
@@ -584,6 +789,7 @@ def compute_dbfree_communication(
     min_pct: float = 0.05,
     min_expr: float = 0.0,
     n_permutations: int = 0,
+    permutation_block_key: str | None = None,
     random_state: int | None = 0,
     pvalue_cutoff: float = 0.05,
     aggregate: str = "tri_mean",
@@ -607,8 +813,10 @@ def compute_dbfree_communication(
     de_min_pct: float = 0.1,
     de_min_logfc: float = 0.1,
     de_pvalue_cutoff: float | None = None,
+    lr_score_column: str | None = "auto",
+    lr_score_power: float = 1.0,
+    fdr_scope: str = "global",
     return_lr_table: bool = False,
-    **candidate_kwargs,
 ):
     """Predict a DB-free LR table and compute communication in one call.
 
@@ -616,11 +824,22 @@ def compute_dbfree_communication(
     ``cds_fasta``, ``protein_sequence_key`` in ``adata.var``, or
     ``cds_sequence_key`` in ``adata.var``. When ``gene_id_key`` is provided and
     ``gene_symbols_key`` is omitted, the same column is used to match predicted
-    LR genes back to the expression matrix.
+    LR genes back to the expression matrix. Pass ``sequence_alignment`` to
+    annotate the selected LR table for ``species_name``. The table is available
+    in ``result.metadata["dbfree_lr_table"]`` and via ``return_lr_table=True``.
     """
 
+    prediction_adata = adata
+    if condition_key is not None and condition is not None:
+        if condition_key not in adata.obs:
+            raise KeyError(f"`{condition_key}` is not present in adata.obs.")
+        prediction_mask = adata.obs[condition_key].astype(str).to_numpy() == str(condition)
+        if not prediction_mask.any():
+            raise ValueError(f"Condition `{condition}` has no observations in `adata.obs[{condition_key!r}]`.")
+        prediction_adata = adata[prediction_mask]
+
     predicted_db = predict_lr_dbfree(
-        adata,
+        prediction_adata,
         cds_fasta=cds_fasta,
         protein_fasta=protein_fasta,
         cds_sequence_key=cds_sequence_key,
@@ -642,10 +861,27 @@ def compute_dbfree_communication(
         embedding_backend=embedding_backend,
         embedding_model_name=embedding_model_name,
         embedding_model_revision=embedding_model_revision,
+        embedding_batch_size=embedding_batch_size,
+        embedding_device=embedding_device,
+        embedding_max_sequence_length=embedding_max_sequence_length,
+        score_batch_size=score_batch_size,
+        annotate_nearest_reference=annotate_nearest_reference,
+        sequence_alignment=sequence_alignment,
         allow_fixture_models=allow_fixture_models,
+        min_gene_match_fraction=min_gene_match_fraction,
+        expression_layer=layer,
+        expression_use_raw=use_raw,
+        expression_groupby=groupby,
+        expression_min_fraction=expression_min_fraction,
+        ligand_role_min=ligand_role_min,
+        receptor_role_min=receptor_role_min,
+        max_ligands=max_ligands,
+        max_receptors=max_receptors,
+        max_candidate_pairs=max_candidate_pairs,
+        nearest_neighbor_pairs=nearest_neighbor_pairs,
+        nearest_neighbors_per_ligand=nearest_neighbors_per_ligand,
         ligand_candidates=ligand_candidates,
         receptor_candidates=receptor_candidates,
-        **candidate_kwargs,
     )
 
     from .analysis import compute_communication
@@ -662,6 +898,7 @@ def compute_dbfree_communication(
         min_pct=min_pct,
         min_expr=min_expr,
         n_permutations=n_permutations,
+        permutation_block_key=permutation_block_key,
         random_state=random_state,
         pvalue_cutoff=pvalue_cutoff,
         aggregate=aggregate,
@@ -685,6 +922,9 @@ def compute_dbfree_communication(
         de_min_pct=de_min_pct,
         de_min_logfc=de_min_logfc,
         de_pvalue_cutoff=de_pvalue_cutoff,
+        lr_score_column=lr_score_column,
+        lr_score_power=lr_score_power,
+        fdr_scope=fdr_scope,
     )
     result.metadata.update(
         {
@@ -692,6 +932,7 @@ def compute_dbfree_communication(
             "dbfree_prediction_summary": predicted_db.metadata.get("prediction_summary"),
             "dbfree_model_stack": predicted_db.metadata.get("dbfree_model_stack"),
             "dbfree_gene_match_summary": predicted_db.metadata.get("gene_match_summary"),
+            "dbfree_candidate_condition": str(condition) if condition is not None else "",
         }
     )
     if return_lr_table:
@@ -792,16 +1033,23 @@ def _write_density_prior(interactions: pd.DataFrame, output: Path, *, groupby: s
     return density
 
 
-def _auto_density_prior(density_prior: pd.DataFrame | float | str, model: str | Path) -> pd.DataFrame | float | str:
-    if not (isinstance(density_prior, str) and density_prior == "auto"):
-        return density_prior
-    if str(model) == "heuristic":
-        return density_prior
-    path = resolve_dbfree_model_path(model, expected_file="density_prior.tsv")
-    table_path = path / "density_prior.tsv"
-    if table_path.exists():
-        return pd.read_csv(table_path, sep="\t")
-    return density_prior
+def _auto_density_prior(
+    density_prior: pd.DataFrame | float | str,
+    model: str | Path,
+    *,
+    species_hint: str = "unknown",
+    strict: bool = False,
+) -> pd.DataFrame | float | str:
+    resolved = density_prior
+    if isinstance(density_prior, str) and density_prior == "auto" and str(model) != "heuristic":
+        path = resolve_dbfree_model_path(model, expected_file="density_prior.tsv")
+        table_path = path / "density_prior.tsv"
+        if table_path.exists():
+            resolved = pd.read_csv(table_path, sep="\t")
+    if strict and isinstance(resolved, pd.DataFrame):
+        matched, _ = _exact_density_prior_rows(resolved, species_hint=species_hint)
+        return matched
+    return resolved
 
 
 def _validate_dbfree_prediction_stack(
@@ -810,15 +1058,31 @@ def _validate_dbfree_prediction_stack(
     role_model: str | Path | None,
     role_model_bypassed: bool,
     density_prior: pd.DataFrame | float | str,
+    species_hint: str,
     embedding_backend: str,
     embedding_model_name: str,
     allow_fixture_models: bool,
-) -> None:
+) -> dict[str, object]:
     if allow_fixture_models:
-        return
+        return {
+            "resolved_clade": str(species_hint).strip(),
+            "supported_clades": [],
+            "density_match_mode": "fixture_unchecked",
+            "embedding_model_weight_sha256": "",
+        }
 
     problems = []
     missing_paths = []
+    requested_clade = str(species_hint or "").strip().lower()
+    if not requested_clade or requested_clade == "unknown":
+        problems.append("production DB-free prediction requires an explicit supported clade in `species_hint`")
+    role_supported: set[str] = set()
+    pair_supported: set[str] = set()
+    role_embedding_revision = ""
+    pair_embedding_revision = ""
+    role_weight_sha256 = ""
+    pair_weight_sha256 = ""
+    density_match_mode = "unresolved"
     model_name_lower = str(embedding_model_name).lower()
     if embedding_backend == "hash" or str(embedding_model_name) in {"hash", "fake"}:
         problems.append("production DB-free prediction requires ESMC-300M embeddings, not the hash fixture backend")
@@ -832,12 +1096,66 @@ def _validate_dbfree_prediction_stack(
         role_path = resolve_dbfree_model_path(role_model, expected_file="role_model.joblib")
         if not (role_path / "role_model.joblib").exists():
             missing_paths.append(f"LightGBM protein role classifiers: {role_path / 'role_model.joblib'}")
+        else:
+            role_card = _read_release_model_card(role_path, artifact_label="protein localization model")
+            if role_card is not None:
+                role_supported = _declared_supported_clades(role_card)
+                role_embedding_revision = _card_embedding_value(role_card, "model_revision")
+                role_weight_sha256 = _card_embedding_value(role_card, "model_weight_sha256")
+                if str(role_card.get("artifact_status", "")) != "validated":
+                    problems.append("production protein localization model must have `artifact_status=validated`")
+                if role_card.get("quality_gate_passed") is not True:
+                    problems.append("production protein localization model must pass its quality gate")
+                if role_card.get("localization_labels_independent") is not True:
+                    problems.append(
+                        "production protein localization model must use independent localization labels, not LR endpoint proxies"
+                    )
+                if str(role_card.get("role_label_source", "")) != "independent_localization_evidence":
+                    problems.append(
+                        "production protein localization model must declare `role_label_source=independent_localization_evidence`"
+                    )
+                if str(role_card.get("classifier", "")) != "lightgbm":
+                    problems.append("production protein localization model must use the validated LightGBM classifier")
+                if not role_supported:
+                    problems.append("production protein localization model must declare non-empty `supported_clades`")
+                elif requested_clade and requested_clade != "unknown" and requested_clade not in role_supported:
+                    problems.append(
+                        f"protein localization model does not support requested clade `{requested_clade}`"
+                    )
+                if str(role_card.get("out_of_domain_policy", "")) != "fail_closed":
+                    problems.append("production protein localization model must declare `out_of_domain_policy=fail_closed`")
+                if not role_embedding_revision:
+                    problems.append("production protein localization model must record an immutable embedding revision")
+                if not _is_sha256(role_weight_sha256):
+                    problems.append("production protein localization model must record the ESMC weight SHA256")
     if str(model) == "heuristic":
         problems.append("production DB-free prediction requires a trained LightGBM pair ranker")
     else:
         pair_path = resolve_dbfree_model_path(model, expected_file="lr_link_model.joblib")
         if not (pair_path / "lr_link_model.joblib").exists():
             missing_paths.append(f"LightGBM pair ranker: {pair_path / 'lr_link_model.joblib'}")
+        else:
+            pair_card = _read_release_model_card(pair_path, artifact_label="LR pair ranker")
+            if pair_card is not None:
+                pair_supported = _declared_supported_clades(pair_card)
+                pair_embedding_revision = _card_embedding_value(pair_card, "model_revision")
+                pair_weight_sha256 = _card_embedding_value(pair_card, "model_weight_sha256")
+                if str(pair_card.get("artifact_status", "")) != "validated":
+                    problems.append("production LR pair ranker must have `artifact_status=validated`")
+                if pair_card.get("quality_gate_passed") is not True:
+                    problems.append("production LR pair ranker must pass every required quality gate")
+                if str(pair_card.get("model_type", "")) != "lightgbm":
+                    problems.append("production LR pair ranker must use the validated LightGBM classifier")
+                if not pair_supported:
+                    problems.append("production LR pair ranker must declare non-empty `supported_clades`")
+                elif requested_clade and requested_clade != "unknown" and requested_clade not in pair_supported:
+                    problems.append(f"LR pair ranker does not support requested clade `{requested_clade}`")
+                if str(pair_card.get("out_of_domain_policy", "")) != "fail_closed":
+                    problems.append("production LR pair ranker must declare `out_of_domain_policy=fail_closed`")
+                if not pair_embedding_revision:
+                    problems.append("production LR pair ranker must record an immutable embedding revision")
+                if not _is_sha256(pair_weight_sha256):
+                    problems.append("production LR pair ranker must record the ESMC weight SHA256")
         if isinstance(density_prior, str) and density_prior == "auto" and not (pair_path / "density_prior.tsv").exists():
             missing_paths.append(f"clade-aware density prior: {pair_path / 'density_prior.tsv'}")
     if isinstance(density_prior, (float, int)):
@@ -847,6 +1165,33 @@ def _validate_dbfree_prediction_stack(
     elif isinstance(density_prior, pd.DataFrame) and not ({"clade", "species_hint"} & set(density_prior.columns)):
         problems.append("production DB-free prediction density table must contain `clade` or `species_hint`")
 
+    if role_supported and pair_supported and role_supported != pair_supported:
+        problems.append(
+            "protein localization and LR pair models must declare the same `supported_clades`"
+        )
+    if role_embedding_revision and pair_embedding_revision and role_embedding_revision != pair_embedding_revision:
+        problems.append("protein localization and LR pair models use different embedding revisions")
+    if role_weight_sha256 and pair_weight_sha256 and role_weight_sha256 != pair_weight_sha256:
+        problems.append("protein localization and LR pair models use different ESMC weights")
+
+    density_table: pd.DataFrame | None = density_prior if isinstance(density_prior, pd.DataFrame) else None
+    if isinstance(density_prior, str) and density_prior == "auto" and str(model) != "heuristic":
+        pair_path = resolve_dbfree_model_path(model, expected_file="density_prior.tsv")
+        table_path = pair_path / "density_prior.tsv"
+        if table_path.is_file():
+            try:
+                density_table = pd.read_csv(table_path, sep="\t")
+            except (OSError, pd.errors.ParserError) as exc:
+                problems.append(f"production density prior table is unreadable: {exc}")
+    if density_table is not None and requested_clade and requested_clade != "unknown":
+        try:
+            _, density_match_mode = _exact_density_prior_rows(
+                density_table,
+                species_hint=requested_clade,
+            )
+        except ValueError as exc:
+            problems.append(str(exc))
+
     if problems:
         raise ValueError("; ".join(problems) + ". Pass `allow_fixture_models=True` only for tests or dry runs.")
     if missing_paths:
@@ -855,6 +1200,73 @@ def _validate_dbfree_prediction_stack(
             + "; ".join(missing_paths)
             + ". Train them first or pass explicit paths."
         )
+    supported = sorted(pair_supported or role_supported)
+    return {
+        "resolved_clade": requested_clade,
+        "supported_clades": supported,
+        "density_match_mode": density_match_mode,
+        "embedding_model_weight_sha256": pair_weight_sha256 or role_weight_sha256,
+    }
+
+
+def _declared_supported_clades(card: dict[str, object]) -> set[str]:
+    raw = card.get("supported_clades", [])
+    values = raw if isinstance(raw, (list, tuple, set)) else [raw]
+    return {str(value).strip().lower() for value in values if str(value).strip()}
+
+
+def _card_embedding_value(card: dict[str, object], key: str) -> str:
+    embedding = card.get("embedding_model", {})
+    if not isinstance(embedding, dict):
+        return ""
+    return _first_metadata_value(embedding.get(key)).strip()
+
+
+def _is_sha256(value: str) -> bool:
+    clean = str(value).strip().lower()
+    return len(clean) == 64 and all(character in "0123456789abcdef" for character in clean)
+
+
+def _exact_density_prior_rows(
+    density: pd.DataFrame,
+    *,
+    species_hint: str,
+) -> tuple[pd.DataFrame, str]:
+    if density.empty:
+        raise ValueError("Production density prior table is empty")
+    if "density_prior" not in density:
+        raise ValueError("Production density prior table must contain `density_prior`")
+    hint = str(species_hint or "").strip().lower()
+    for column, mode in (("clade", "clade_exact"), ("species_hint", "species_hint_exact")):
+        if column not in density:
+            continue
+        mask = density[column].fillna("").astype(str).str.strip().str.lower().eq(hint)
+        if mask.any():
+            matched = density.loc[mask].copy()
+            if len(matched) != 1:
+                raise ValueError(
+                    f"production density prior must contain exactly one `{column}` row for `{hint}`"
+                )
+            value = pd.to_numeric(matched["density_prior"], errors="coerce").iloc[0]
+            if not np.isfinite(value) or not 0.0 < float(value) <= 1.0:
+                raise ValueError("Production density prior must be finite and in (0, 1]")
+            return matched, mode
+    raise ValueError(f"production density prior has no exact row for requested clade `{hint}`")
+
+
+def _read_release_model_card(model_path: Path, *, artifact_label: str) -> dict[str, object] | None:
+    """Read a production model card without accepting missing or malformed provenance."""
+
+    card_path = model_path / "model_card.json"
+    if not card_path.is_file():
+        raise ValueError(f"Production {artifact_label} is missing `{card_path}`.")
+    try:
+        card = json.loads(card_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"Production {artifact_label} has an invalid model card: {card_path}") from exc
+    if not isinstance(card, dict):
+        raise ValueError(f"Production {artifact_label} model card must contain one JSON object: {card_path}")
+    return card
 
 
 def _pair_model_metadata(model: str | Path) -> dict[str, str]:
@@ -863,7 +1275,11 @@ def _pair_model_metadata(model: str | Path) -> dict[str, str]:
             "model_name": "heuristic_fixture",
             "model_version": "0",
             "model_revision": "",
+            "artifact_status": "fixture",
+            "embedding_model_revision": "",
+            "embedding_model_weight_sha256": "",
             "feature_encoder": "heuristic",
+            "model_stack": DBFREE_STACK_NAME,
         }
     path = resolve_dbfree_model_path(model, expected_file="model_card.json")
     card_path = path / "model_card.json"
@@ -872,8 +1288,119 @@ def _pair_model_metadata(model: str | Path) -> dict[str, str]:
     return {
         "model_name": str(card.get("model_name") or path.name or DEFAULT_DBFREE_PAIR_MODEL),
         "model_version": str(card.get("model_version") or card.get("version") or "0"),
-        "model_revision": _first_metadata_value(embedding_model.get("model_revision")),
+        "model_revision": str(card.get("model_revision") or card.get("revision") or ""),
+        "artifact_status": str(card.get("artifact_status") or "unspecified"),
+        "embedding_model_revision": _first_metadata_value(embedding_model.get("model_revision")),
+        "embedding_model_weight_sha256": _first_metadata_value(embedding_model.get("model_weight_sha256")),
         "feature_encoder": str(card.get("feature_encoder") or "pca128_absdiff_hadamard_v1"),
+        "model_stack": str(card.get("model_stack") or DBFREE_STACK_NAME),
+    }
+
+
+def _validate_embedding_revision_compatibility(
+    *,
+    training_revision: str,
+    inference_revisions: Sequence[str],
+    inference_revision_statuses: Sequence[str],
+    training_weight_sha256: str,
+    inference_weight_sha256s: Sequence[str],
+    allow_fixture_models: bool,
+    heuristic: bool,
+) -> None:
+    """Require one immutable ESMC snapshot and weight digest end to end."""
+
+    if allow_fixture_models or heuristic:
+        return
+
+    expected = str(training_revision or "").strip()
+    actual = {str(value).strip() for value in inference_revisions if str(value).strip()}
+    statuses = {str(value).strip() for value in inference_revision_statuses if str(value).strip()}
+    if not expected:
+        raise ValueError(
+            "Production LR pair model card must record an immutable training embedding revision."
+        )
+    if "unresolved_package_alias" in statuses or not actual:
+        raise ValueError(
+            "Production inference must resolve the immutable ESMC embedding revision; "
+            "a package alias or missing revision is not sufficient."
+        )
+    if actual != {expected}:
+        raise ValueError(
+            "Embedding revision mismatch between the LR pair model and inference: "
+            f"expected `{expected}`, observed {sorted(actual)}."
+        )
+    expected_weight = str(training_weight_sha256 or "").strip().lower()
+    actual_weights = {
+        str(value).strip().lower()
+        for value in inference_weight_sha256s
+        if str(value).strip()
+    }
+    if not _is_sha256(expected_weight):
+        raise ValueError(
+            "Production LR pair model card must record the ESMC training weight SHA256."
+        )
+    if not actual_weights or any(not _is_sha256(value) for value in actual_weights):
+        raise ValueError(
+            "Production inference must record one valid ESMC model weight SHA256."
+        )
+    if actual_weights != {expected_weight}:
+        raise ValueError(
+            "ESMC weight mismatch between the LR pair model and inference: "
+            f"expected `{expected_weight}`, observed {sorted(actual_weights)}."
+        )
+
+
+def _pair_model_quality_status(model: str | Path) -> dict[str, object]:
+    if str(model) == "heuristic":
+        return {"passed": False, "reason": "heuristic fixture model"}
+    path = resolve_dbfree_model_path(model, expected_file="model_card.json")
+    card_path = path / "model_card.json"
+    if not card_path.exists():
+        return {"passed": False, "reason": "missing model_card.json"}
+    try:
+        gates = evaluate_lr_model_quality_gates(
+            card_path,
+            required_splits=("leave_species_out", "leave_resource_out", "leave_family_out"),
+            required_baselines=("degree_prior", "embedding_cosine", "expression_only", "role_only", "density_matched_random", "random"),
+            min_pr_auc_delta=0.0,
+        )
+    except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+        return {"passed": False, "reason": f"invalid model quality report: {exc}"}
+    failed = gates.loc[~gates["passed"].astype(bool)]
+    if failed.empty:
+        return {"passed": True, "reason": "all required split/baseline gates passed"}
+    reasons = [
+        f"{row.split}/{row.baseline or 'split'}:{row.reason}"
+        for row in failed.head(6).itertuples(index=False)
+    ]
+    return {"passed": False, "reason": "; ".join(reasons)}
+
+
+def _role_model_provenance_status(model: str | Path | None, *, bypassed: bool) -> dict[str, object]:
+    if bypassed:
+        return {
+            "role_label_source": "explicit_candidates",
+            "localization_labels_independent": False,
+            "candidate_policy": "user_supplied_ligand_and_receptor_sets",
+        }
+    if model is None or str(model) == "heuristic":
+        return {
+            "role_label_source": "heuristic_sequence_rules",
+            "localization_labels_independent": False,
+            "candidate_policy": "heuristic_role_scores",
+        }
+    path = resolve_dbfree_model_path(model, expected_file="model_card.json")
+    card_path = path / "model_card.json"
+    card = json.loads(card_path.read_text(encoding="utf-8")) if card_path.exists() else {}
+    source = str(card.get("role_label_source") or "legacy_lr_endpoint_proxy")
+    return {
+        "role_label_source": source,
+        "localization_labels_independent": bool(card.get("localization_labels_independent", False)),
+        "candidate_policy": (
+            "secreted_or_membrane_ligand_and_membrane_receptor"
+            if bool(card.get("localization_labels_independent", False))
+            else "legacy_lr_endpoint_proxy_scores"
+        ),
     }
 
 
@@ -961,112 +1488,6 @@ def _append_warning(values: pd.Series, warnings_: Sequence[str]) -> pd.Series:
         return ";".join(parts)
 
     return values.fillna("").map(combine)
-
-
-def _expressed_gene_fractions(adata, *, gene_id_key: str | None) -> pd.DataFrame:
-    genes = pd.Index(adata.var_names.astype(str)) if gene_id_key is None else pd.Index(adata.var[gene_id_key].astype(str))
-    x = adata.X
-    if sparse.issparse(x):
-        frac = np.asarray((x > 0).mean(axis=0)).ravel()
-    else:
-        frac = np.asarray(x > 0).mean(axis=0)
-    return pd.DataFrame({"gene_id": genes.astype(str), "expression_fraction": frac.astype(float)})
-
-
-def _candidate_row(lig, rec, *, strategy: str, embedding_cosine: float | None = None) -> dict[str, object]:
-    row = {
-        "ligand_gene": str(lig.gene_id),
-        "receptor_gene": str(rec.gene_id),
-        "ligand_role_score": float(lig.ligand_like_score),
-        "receptor_role_score": float(rec.receptor_like_score),
-        "ligand_secreted_like_score": float(getattr(lig, "secreted_like_score", lig.ligand_like_score)),
-        "ligand_membrane_like_score": float(getattr(lig, "membrane_like_score", 0.0)),
-        "receptor_secreted_like_score": float(getattr(rec, "secreted_like_score", 0.0)),
-        "receptor_membrane_like_score": float(getattr(rec, "membrane_like_score", rec.receptor_like_score)),
-        "ligand_expression_fraction": float(lig.expression_fraction),
-        "receptor_expression_fraction": float(rec.expression_fraction),
-        "candidate_strategy": strategy,
-    }
-    if embedding_cosine is not None:
-        row["embedding_cosine"] = float(embedding_cosine)
-    return row
-
-
-def _embedding_nearest_neighbor_candidate_rows(
-    ligands: pd.DataFrame,
-    receptors: pd.DataFrame,
-    embeddings: pd.DataFrame | None,
-    *,
-    top_pairs: int,
-    neighbors_per_ligand: int,
-    block_size: int = 256,
-) -> list[dict[str, object]]:
-    if embeddings is None or top_pairs <= 0:
-        return []
-    lookup = {
-        str(row.gene_id): np.asarray(row.embedding, dtype=np.float32)
-        for row in embeddings.itertuples(index=False)
-    }
-    ligands = ligands[ligands["gene_id"].astype(str).isin(lookup)].copy()
-    receptors = receptors[receptors["gene_id"].astype(str).isin(lookup)].copy()
-    if ligands.empty or receptors.empty:
-        raise ValueError("Embedding nearest-neighbor candidate generation found no ligand/receptor embeddings.")
-    receptor_vectors = np.vstack([lookup[str(gene)] for gene in receptors["gene_id"].astype(str)]).astype(np.float32)
-    receptor_vectors = _l2_normalize(receptor_vectors)
-    candidate_rows: list[tuple[float, dict[str, object]]] = []
-    k = min(int(neighbors_per_ligand), len(receptors))
-    for start in range(0, len(ligands), block_size):
-        block = ligands.iloc[start : start + block_size]
-        ligand_vectors = np.vstack([lookup[str(gene)] for gene in block["gene_id"].astype(str)]).astype(np.float32)
-        ligand_vectors = _l2_normalize(ligand_vectors)
-        cosine = ligand_vectors @ receptor_vectors.T
-        top_idx = np.argpartition(-cosine, kth=np.arange(k), axis=1)[:, :k]
-        for i, lig in enumerate(block.itertuples(index=False)):
-            ordered = top_idx[i][np.argsort(-cosine[i, top_idx[i]])]
-            for j in ordered:
-                rec = receptors.iloc[int(j)]
-                if str(lig.gene_id) == str(rec.gene_id):
-                    continue
-                row = _candidate_row(
-                    lig,
-                    rec,
-                    strategy="embedding_nearest_neighbor",
-                    embedding_cosine=float(cosine[i, j]),
-                )
-                candidate_rows.append((float(cosine[i, j]), row))
-    candidate_rows.sort(key=lambda item: item[0], reverse=True)
-    return [row for _, row in candidate_rows[:top_pairs]]
-
-
-def _l2_normalize(x: np.ndarray) -> np.ndarray:
-    denom = np.linalg.norm(x, axis=1, keepdims=True)
-    return np.divide(x, denom, out=np.zeros_like(x, dtype=np.float32), where=denom > 0)
-
-
-def _deduplicate_candidate_rows(rows: list[dict[str, object]]) -> pd.DataFrame:
-    by_pair: dict[tuple[str, str], dict[str, object]] = {}
-    for row in rows:
-        key = (str(row["ligand_gene"]), str(row["receptor_gene"]))
-        if key not in by_pair:
-            by_pair[key] = row.copy()
-            continue
-        existing = by_pair[key]
-        strategies = [part for part in str(existing.get("candidate_strategy", "")).split(";") if part]
-        strategy = str(row.get("candidate_strategy", ""))
-        if strategy and strategy not in strategies:
-            strategies.append(strategy)
-            existing["candidate_strategy"] = ";".join(strategies)
-        if "embedding_cosine" in row and pd.isna(existing.get("embedding_cosine", np.nan)):
-            existing["embedding_cosine"] = row["embedding_cosine"]
-    return pd.DataFrame(by_pair.values()).reset_index(drop=True)
-
-
-def _candidate_list(value: str | Path | Sequence[str]) -> set[str]:
-    if isinstance(value, (str, Path)) and Path(value).exists():
-        return {line.strip() for line in Path(value).read_text(encoding="utf-8").splitlines() if line.strip()}
-    if isinstance(value, str):
-        return {value}
-    return {str(item) for item in value}
 
 
 def _load_model_card(model_card: dict[str, object] | str | Path) -> dict[str, object]:
@@ -1164,6 +1585,9 @@ def _training_pairs(
         species: _positive_family_pairs(sub)
         for species, sub in positives.groupby("species", sort=False)
     }
+    seen_negative_pairs_by_species: dict[str, set[tuple[str, str]]] = {
+        str(species): set() for species in positive_set_by_species
+    }
     easy_pool = _easy_negative_gene_pool(positives, embeddings)
     for (species, resource), sub in positives.groupby(["species", "resource"], sort=False):
         species_sub = positives[positives["species"].astype(str) == str(species)]
@@ -1171,6 +1595,7 @@ def _training_pairs(
         receptors, receptor_p = _degree_pool(species_sub["receptor_gene"])
         positive_set = positive_set_by_species[str(species)]
         positive_family_pairs = positive_family_pairs_by_species[str(species)]
+        seen_negative_pairs = seen_negative_pairs_by_species[str(species)]
         positive_resource_blacklist = _positive_resource_blacklist(species_sub)
         target = len(sub) * negative_ratio
         easy_target = (
@@ -1185,7 +1610,7 @@ def _training_pairs(
             tries += 1
             lig = str(rng.choice(ligands, p=ligand_p))
             rec = str(rng.choice(receptors, p=receptor_p))
-            if lig == rec or (lig, rec) in positive_set:
+            if lig == rec or (lig, rec) in positive_set or (lig, rec) in seen_negative_pairs:
                 continue
             ligand_family = _family_for_gene(species_sub, "ligand", lig)
             receptor_family = _family_for_gene(species_sub, "receptor", rec)
@@ -1216,6 +1641,7 @@ def _training_pairs(
                     easy_negative=False,
                 )
             )
+            seen_negative_pairs.add((lig, rec))
         species_negatives.extend(
             _sample_easy_negative_rows(
                 easy_pool,
@@ -1229,6 +1655,7 @@ def _training_pairs(
                 negative_strategy=negative_strategy,
                 random_state=random_state,
                 excluded_homology_radius=excluded_homology_radius,
+                seen_pairs=seen_negative_pairs,
             )
         )
         negatives.extend(species_negatives)
@@ -1279,7 +1706,35 @@ def _positive_pair_metadata(interactions: pd.DataFrame) -> pd.DataFrame:
     out = out[cols].drop_duplicates().copy()
     for col in cols:
         out[col] = out[col].fillna("").astype(str)
-    return out
+    return _collapse_positive_pair_resources(out)
+
+
+def _collapse_positive_pair_resources(frame: pd.DataFrame) -> pd.DataFrame:
+    """Keep each species-scoped positive LR identity in exactly one row."""
+
+    identity = ["species", "ligand_gene", "receptor_gene"]
+    if not frame.duplicated(identity, keep=False).any():
+        return frame.reset_index(drop=True)
+    rows = []
+    joined_columns = {"resource", "pathway", "annotation"}
+    for _, sub in frame.groupby(identity, sort=False, dropna=False):
+        row = sub.iloc[0].to_dict()
+        for column in joined_columns:
+            row[column] = _join_semicolon_unique(sub[column])
+        for column in ("ligand_role_score", "receptor_role_score", "ligand_expression_fraction", "receptor_expression_fraction"):
+            numeric = pd.to_numeric(sub[column], errors="coerce").dropna()
+            row[column] = str(float(numeric.max())) if not numeric.empty else _first_nonempty(sub[column])
+        for column in ("clade", "ligand_family", "receptor_family"):
+            row[column] = _first_nonempty(sub[column])
+        rows.append(row)
+    return pd.DataFrame(rows, columns=frame.columns)
+
+
+def _first_nonempty(values: pd.Series) -> str:
+    for value in values.astype(str):
+        if value:
+            return value
+    return ""
 
 
 def _positive_family_pairs(frame: pd.DataFrame) -> set[tuple[str, str]]:
@@ -1377,6 +1832,7 @@ def _sample_easy_negative_rows(
     negative_strategy: str,
     random_state: int,
     excluded_homology_radius: str,
+    seen_pairs: set[tuple[str, str]],
 ) -> list[dict[str, object]]:
     genes = easy_pool.get(str(species), [])
     if n <= 0 or len(genes) < 2:
@@ -1388,7 +1844,7 @@ def _sample_easy_negative_rows(
         lig, rec = rng.choice(genes, size=2, replace=False)
         lig = str(lig)
         rec = str(rec)
-        if (lig, rec) in positive_set:
+        if (lig, rec) in positive_set or (lig, rec) in seen_pairs:
             continue
         rows.append(
             _negative_pair_row(
@@ -1410,6 +1866,7 @@ def _sample_easy_negative_rows(
                 easy_negative=True,
             )
         )
+        seen_pairs.add((lig, rec))
     return rows
 
 
@@ -2063,17 +2520,39 @@ def _fit_calibrator_from_split(
     y_calib = y[calib_idx]
     if len(np.unique(y_train)) < 2 or len(np.unique(y_calib)) < 2:
         return {"method": "skipped", "calibrator": None, "metrics": {"reason": "Calibration split has fewer than two classes."}}
+    class_counts = np.bincount(y_calib.astype(int), minlength=2)
+    if len(y_calib) < 4 or class_counts.min() < 2:
+        return {
+            "method": "skipped",
+            "calibrator": None,
+            "metrics": {"reason": "Independent calibration fit/evaluation requires at least two rows per class."},
+        }
+    from sklearn.model_selection import train_test_split
+
+    calibration_positions = np.arange(len(calib_idx))
+    fit_positions, evaluation_positions = train_test_split(
+        calibration_positions,
+        test_size=0.5,
+        stratify=y_calib,
+        random_state=random_state,
+    )
     train_features = make_lr_pair_features(pairs.iloc[train_idx], embeddings, encoder=feature_encoder, fit_pca=True)
     calib_features = make_lr_pair_features(pairs.iloc[calib_idx], embeddings, encoder=feature_encoder, pca_model=train_features.pca_model)
     clf = _fit_pair_model(model, train_features.X, y_train, random_state=random_state)
     raw = _predict_scores(clf, calib_features.X)
-    calibrator = _fit_calibrator(raw, y_calib, method=method, random_state=random_state)
-    calibrated = _apply_calibrator(calibrator, raw)
+    calibrator = _fit_calibrator(raw[fit_positions], y_calib[fit_positions], method=method, random_state=random_state)
+    calibrated = _apply_calibrator(calibrator, raw[evaluation_positions])
+    y_evaluation = y_calib[evaluation_positions]
     metrics = {
-        "brier_score": _brier_score(y_calib, calibrated),
-        "ece_10bin": _expected_calibration_error(y_calib, calibrated, n_bins=10),
+        "brier_score": _brier_score(y_evaluation, calibrated),
+        "ece_10bin": _expected_calibration_error(y_evaluation, calibrated, n_bins=10),
         "n_calibration": int(len(y_calib)),
-        "n_calibration_positive": int(y_calib.sum()),
+        "n_calibration_fit": int(len(fit_positions)),
+        "n_calibration_evaluation": int(len(evaluation_positions)),
+        "n_calibration_positive": int(y_calib[fit_positions].sum()),
+        "n_calibration_evaluation_positive": int(y_evaluation.sum()),
+        "evaluation_scope": "independent_calibration_holdout",
+        "score_interpretation": "calibrated rank score under the sampled pseudo-negative distribution",
     }
     return {"method": method, "calibrator": calibrator, "metrics": metrics}
 
@@ -2304,6 +2783,8 @@ def _model_card_markdown(card: dict[str, object]) -> str:
         f"- Final model training: `{card['final_model_training']}`",
         f"- Validation feature encoder fit: `{card['validation_feature_encoder_fit']}`",
         f"- Calibration method: `{card['calibration_method']}`",
+        f"- Calibration target: `{card.get('calibration_target', '')}`",
+        f"- Entity key: `{', '.join(card.get('entity_key', ['gene_id']))}`",
         f"- Negative strategy: `{card['negative_strategy']}`",
         f"- Negative ratio: `{card['negative_ratio']}`",
         f"- Easy negative fraction: `{card.get('easy_negative_fraction', 0.0)}`",
@@ -2387,6 +2868,9 @@ def _model_card_markdown(card: dict[str, object]) -> str:
                 "",
                 f"- Brier score: {float(card['calibration_metrics'].get('brier_score', float('nan'))):.4f}",
                 f"- ECE 10-bin: {float(card['calibration_metrics'].get('ece_10bin', float('nan'))):.4f}",
+                f"- Evaluation scope: {card['calibration_metrics'].get('evaluation_scope', 'not independently evaluated')}",
+                f"- Calibration fit rows: {card['calibration_metrics'].get('n_calibration_fit', 0)}",
+                f"- Calibration evaluation rows: {card['calibration_metrics'].get('n_calibration_evaluation', 0)}",
             ]
         )
     lines.extend(
@@ -2399,6 +2883,7 @@ def _model_card_markdown(card: dict[str, object]) -> str:
             "## Caveat",
             "",
             "Predicted pairs are computational candidates and are not biochemical validation.",
+            "Calibrated scores are rank scores under the sampled pseudo-negative distribution, not interaction probabilities.",
         ]
     )
     return "\n".join(lines)

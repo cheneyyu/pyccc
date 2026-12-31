@@ -2,6 +2,9 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import replace
+from os import PathLike
+from pathlib import Path as FilePath
+from textwrap import TextWrapper
 
 import matplotlib.pyplot as plt
 import networkx as nx
@@ -14,10 +17,35 @@ from matplotlib.path import Path
 from matplotlib.patches import FancyArrowPatch, PathPatch
 from scipy.cluster.hierarchy import leaves_list, linkage
 
+from ._visual_style import (
+    CELL_COLORS,
+    DIFF_HIGH,
+    DIFF_LOW,
+    DIFF_MID,
+    EXPR_COLORS,
+    INK,
+    MUTED,
+    PANEL_BG,
+    PROB_COLORS,
+    categorical_palette,
+)
 from .analysis import CCCResult, compute_pathway_communication
 from .diff import DifferentialCCC, pairwise_pathway_embedding, rank_pathway_similarity, signaling_changes
 from .expression import signaling_expression_frame, signaling_expression_values
 from .patterns import compute_pathway_clusters, compute_pathway_embedding
+from ._plot_data import (
+    attach_trace as _attach_trace,
+    get_trace_views as _get_trace_views,
+    pathway_flow_table as _pathway_flow_table,
+    prepare_lr_bubbles as _prepare_lr_bubbles,
+    prepare_network_edges as _prepare_network_edges,
+    prepare_pathway_bars as _prepare_pathway_bars,
+)
+from .render_trace import (
+    annotate_svg_mark_ids as _annotate_svg_mark_ids,
+    matplotlib_primitives as _matplotlib_primitives,
+    write_render_trace_sidecar as _write_render_trace_sidecar,
+)
 
 try:
     from adjustText import adjust_text
@@ -28,14 +56,11 @@ CELLCHAT_RED = "#d95f5f"
 CELLCHAT_BLUE = "#4f81bd"
 CELLCHAT_TEAL = "#5ab4ac"
 CELLCHAT_GREY = "#4d4d4d"
-INK = "#202124"
-MUTED = "#6b7280"
-PANEL_BG = "#fbfbfd"
-CELLCHAT_PALETTE = ["#9a5b4f", "#2c7fb8", "#8dd3c7", "#fdb462", "#7b6bb1", "#4daf4a", "#e78ac3", "#a6cee3"]
-CELLCHAT_PROB_COLORS = ["#5e4fa2", "#3288bd", "#66c2a5", "#abdda4", "#e6f598", "#ffffbf", "#fee08b", "#fdae61", "#f46d43", "#d53e4f", "#9e0142"]
-CELLCHAT_EXPR_COLORS = ["#f7f7f7", "#fee8c8", "#fdbb84", "#e34a33", "#7f0000"]
+CELLCHAT_PALETTE = list(CELL_COLORS)
+CELLCHAT_PROB_COLORS = list(PROB_COLORS)
+CELLCHAT_EXPR_COLORS = list(EXPR_COLORS)
 PROB_CMAP = LinearSegmentedColormap.from_list("pyccc_prob", CELLCHAT_PROB_COLORS)
-DIFF_CMAP = LinearSegmentedColormap.from_list("pyccc_diff", ["#2b6cb0", "#f7f7f7", "#b8323b"])
+DIFF_CMAP = LinearSegmentedColormap.from_list("pyccc_diff", [DIFF_LOW, DIFF_MID, DIFF_HIGH])
 EXPR_CMAP = LinearSegmentedColormap.from_list("pyccc_expr", CELLCHAT_EXPR_COLORS)
 CMAP_REGISTRY = {"pyccc_prob": PROB_CMAP, "pyccc_diff": DIFF_CMAP, "pyccc_expr": EXPR_CMAP}
 
@@ -72,13 +97,61 @@ def set_theme(context: str = "notebook", font_scale: float = 1.0, style: str = "
     )
 
 
-def save_figure(fig, path: str, *, dpi: int = 360, transparent: bool = False, also_svg: bool = True) -> None:
-    """Save a figure as high-resolution PNG and optionally matching SVG."""
+def save_figure(
+    fig,
+    path: str | PathLike[str],
+    *,
+    dpi: int = 360,
+    transparent: bool = False,
+    also_svg: bool = True,
+    trace=None,
+    trace_sidecar: bool = True,
+) -> FilePath:
+    """Save a publication figure and return its resolved output path.
 
-    fig.savefig(path, dpi=dpi, transparent=transparent, facecolor="white", bbox_inches="tight", pad_inches=0.04)
-    if also_svg and not path.lower().endswith(".svg"):
-        stem = path.rsplit(".", 1)[0]
-        fig.savefig(f"{stem}.svg", transparent=transparent, facecolor="white", bbox_inches="tight", pad_inches=0.04)
+    Parent directories are created automatically. A path without a suffix is
+    treated as PNG; other suffixes are preserved. Unless the primary output is
+    already SVG, ``also_svg=True`` writes a matching vector companion. When a
+    pyccc plot carries a trace mapping, a ``*.trace.json`` sidecar is written
+    for each saved artifact. ``trace`` can explicitly supply one or more
+    prepared mappings.
+    """
+
+    output = FilePath(path)
+    if output.suffix == "":
+        output = output.with_suffix(".png")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    options = {
+        "transparent": transparent,
+        "facecolor": "white",
+        "bbox_inches": "tight",
+        "pad_inches": 0.04,
+    }
+    fig.savefig(output, dpi=dpi, **options)
+    companion = None
+    if also_svg and output.suffix.lower() != ".svg":
+        companion = output.with_suffix(".svg")
+        fig.savefig(companion, **options)
+    trace_source = trace if trace is not None else fig
+    if trace_sidecar and (trace is not None or _get_trace_views(fig)):
+        primitives = _matplotlib_primitives(
+            fig,
+            renderer="matplotlib",
+            page=1,
+            tight_bbox=True,
+            pad_inches=0.04,
+        )
+        if output.suffix.lower() == ".svg":
+            _annotate_svg_mark_ids(output, primitives)
+        _write_render_trace_sidecar(output, trace_source, primitives)
+        if companion is not None:
+            _annotate_svg_mark_ids(companion, primitives)
+            _write_render_trace_sidecar(
+                companion,
+                trace_source,
+                primitives,
+            )
+    return output.resolve()
 
 
 def net_circle(
@@ -94,7 +167,23 @@ def net_circle(
 ):
     """CellChat `netVisual_circle` style circular weighted network."""
 
-    mat = result.network(value=weight, pathway=pathway, significant_only=significant_only)
+    trace_view = _prepare_network_edges(
+        result,
+        value=weight,
+        pathway=pathway,
+        significant_only=significant_only,
+    )
+    mat = trace_view.marks.pivot_table(
+        index="source",
+        columns="target",
+        values="value",
+        aggfunc="sum",
+        fill_value=0.0,
+    ).reindex(index=result.groups, columns=result.groups, fill_value=0.0)
+    mark_ids = {
+        (str(row.source), str(row.target)): str(row.mark_id)
+        for row in trace_view.marks.itertuples(index=False)
+    }
     ax = _circle_ax(ax)
     _panel_face(ax)
     groups = list(mat.index)
@@ -113,7 +202,7 @@ def net_circle(
             val = float(mat.loc[source, target])
             if val <= 0:
                 continue
-            _draw_curved_edge(
+            artist = _draw_curved_edge(
                 ax,
                 coords[source],
                 coords[target],
@@ -123,6 +212,10 @@ def net_circle(
                 start_shrink=node_shrinks[source],
                 end_shrink=node_shrinks[target],
             )
+            mark_id = mark_ids[(str(source), str(target))]
+            artist.set_gid(mark_id)
+            artist._pyccc_mark_id = mark_id
+            artist.set_picker(5.0)
 
     for i, group in enumerate(groups):
         x, y = coords[group]
@@ -130,7 +223,7 @@ def net_circle(
         _draw_circle_label(ax, x, y, group, scale=1.18)
     _finish_circle_ax(ax)
     ax.set_title(title or _title("Network circle", pathway, result.condition))
-    return ax
+    return _attach_trace(ax, trace_view)
 
 
 def net_chord(
@@ -458,42 +551,35 @@ def bubble(
 ):
     """Ligand-receptor bubble plot across source-target cell pairs."""
 
-    if size_by not in {"prob", "pvalue"}:
-        raise ValueError("`size_by` must be 'prob' or 'pvalue'.")
-    df = _filter_interactions(result, sources=sources, targets=targets, pathways=pathways, significant_only=significant_only)
-    df = df.copy()
-    df = _filter_by_pvalue(df, max_pvalue=max_pvalue)
-    df["interaction"] = _interaction_labels(df)
-    if interactions is not None:
-        df = df[df["interaction"].isin(interactions)]
-    if top_n is not None:
-        keep = df.groupby("interaction")["prob"].sum().sort_values(ascending=False).head(top_n).index
-        df = df[df["interaction"].isin(keep)]
-    df["pair"] = df["source"].astype(str) + " -> " + df["target"].astype(str)
-    if top_pairs is not None:
-        keep = df.groupby("pair", observed=True)["prob"].sum().sort_values(ascending=False).head(top_pairs).index
-        df = df[df["pair"].isin(keep)]
-    if compact_pairs:
-        df["pair"] = [_compact_pair(pair) for pair in df["pair"]]
-    size_col = "prob"
-    size_label = "probability"
-    if size_by == "pvalue":
-        df["_significance"] = _pvalue_size(df)
-        size_col = "_significance"
-        size_label = "-log10(pvalue)"
-    return _bubble_frame(
-        df,
+    trace_view = _prepare_lr_bubbles(
+        result,
+        sources=sources,
+        targets=targets,
+        pathways=pathways,
+        interactions=interactions,
+        top_n=top_n,
+        top_pairs=top_pairs,
+        compact_pairs=compact_pairs,
+        size_by=size_by,
+        max_pvalue=max_pvalue,
+        significant_only=significant_only,
+    )
+    size_label = "-log10(pvalue)" if size_by == "pvalue" else "probability"
+    ax = _bubble_frame(
+        trace_view.marks,
         x="pair",
         y="interaction",
         color="prob",
-        size=size_col,
+        size="size_value",
         ax=ax,
         cmap=cmap,
         title=title or "LR bubble",
         colorbar_label="probability",
         size_label=size_label,
         show_size_legend=show_size_legend,
+        mark_ids=trace_view.marks["mark_id"].astype(str).tolist(),
     )
+    return _attach_trace(ax, trace_view)
 
 
 def dotplot(
@@ -571,8 +657,10 @@ def rank_signaling(
 ):
     """Rank pathways or LR pairs by total communication probability."""
 
+    trace_view = None
     if level == "pathway":
-        df = result.pathway_summary().head(top_n)
+        trace_view = _prepare_pathway_bars(result, top_n=top_n)
+        df = trace_view.marks
         y = "pathway"
     elif level in {"lr", "interaction"}:
         df = result.lr_summary().head(top_n)
@@ -586,6 +674,15 @@ def rank_signaling(
     ax.set_ylabel("")
     ax.set_title(title or f"Ranked {level}")
     _polish_plain_ax(ax)
+    if trace_view is not None:
+        for patch, mark_id in zip(
+            ax.patches,
+            trace_view.marks["mark_id"].astype(str),
+        ):
+            patch.set_gid(mark_id)
+            patch._pyccc_mark_id = mark_id
+            patch.set_picker(True)
+        return _attach_trace(ax, trace_view)
     return ax
 
 
@@ -819,8 +916,8 @@ def pathway_river(
         min_prob=min_prob,
         significant_only=significant_only,
     )
-    ax = _plain_ax(ax)
     if flows.empty:
+        ax = _plain_ax(ax)
         return _empty_plot(ax, title or f"Pathway river ({mode})")
 
     cell_order = [g for g in result.groups if g in set(flows["group"])]
@@ -830,6 +927,7 @@ def pathway_river(
     pathway_totals = flows.groupby("pathway", observed=True)["prob"].sum().reindex(pathway_order)
     left = _stack_layout(cell_totals)
     right = _stack_layout(pathway_totals)
+    ax = _pathway_river_ax(ax, left=left, right=right)
     left_cursor = {key: span[0] for key, span in left.items()}
     right_cursor = {key: span[0] for key, span in right.items()}
     colors = _palette(cell_order, cmap)
@@ -847,17 +945,20 @@ def pathway_river(
 
     for group, (bottom, top) in left.items():
         ax.fill_between([0.08, 0.22], bottom, top, color=colors[group], alpha=0.86, edgecolor=INK, linewidth=0.35)
-        ax.text(0.06, (bottom + top) / 2, group, ha="right", va="center", fontsize=9, color=INK)
     for pathway, (bottom, top) in right.items():
         ax.fill_between([0.78, 0.92], bottom, top, color=CELLCHAT_GREY, alpha=0.62, edgecolor=INK, linewidth=0.35)
-        ax.text(0.94, (bottom + top) / 2, pathway, ha="left", va="center", fontsize=9, color=INK)
 
     ax.text(0.15, 0.99, "Cell group", ha="center", va="bottom", fontsize=10, color=MUTED)
     ax.text(0.85, 0.99, "Signaling pathway", ha="center", va="bottom", fontsize=10, color=MUTED)
-    ax.set_xlim(0, 1)
+    # Keep labels in dedicated side gutters.  The renderer-aware packing below
+    # prevents small pathway blocks from collapsing their labels onto each
+    # other, while leaders preserve the visual connection to the block.
+    ax.set_xlim(-0.58, 1.58)
     ax.set_ylim(0, 1.04)
     ax.set_axis_off()
     ax.set_title(title or f"Pathway river ({mode})")
+    _draw_river_labels(ax, left, side="left")
+    _draw_river_labels(ax, right, side="right")
     return ax
 
 
@@ -2137,6 +2238,7 @@ def _bubble_frame(
     colorbar_label: str | None = None,
     size_label: str | None = None,
     show_size_legend: bool = True,
+    mark_ids: Sequence[str] | None = None,
 ):
     ax = _plain_ax(ax)
     if df.empty:
@@ -2160,6 +2262,13 @@ def _bubble_frame(
         vmax = _finite_absmax(colors - center, default=1.0)
         norm = TwoSlopeNorm(vcenter=center, vmin=center - vmax, vmax=center + vmax)
     scatter = ax.scatter(frame["_x"], frame["_y"], s=sizes, c=colors, cmap=_cmap(cmap), norm=norm, edgecolor="#2f3136", linewidth=0.22, alpha=0.9)
+    if mark_ids is not None:
+        scatter.set_gid("pyccc-lr-bubble-marks")
+        scatter._pyccc_mark_ids = tuple(map(str, mark_ids))
+        scatter.set_picker(True)
+        scatter.set_urls(
+            [f"pyccc-mark:{mark_id}" for mark_id in mark_ids]
+        )
     ax.set_xticks(range(len(x_levels)), x_levels, rotation=90, ha="center", va="top", fontsize=_categorical_fontsize(x_levels))
     ax.set_yticks(range(len(y_levels)), y_levels, fontsize=_categorical_fontsize(y_levels))
     ax.set_xlim(-0.5, max(len(x_levels) - 0.5, 0.5))
@@ -2313,41 +2422,6 @@ def _cluster_order(values: np.ndarray) -> np.ndarray:
         return np.arange(values.shape[0])
 
 
-def _pathway_flow_table(
-    result: CCCResult,
-    *,
-    mode: str,
-    pathways: Sequence[str] | None,
-    groups: Sequence[str] | None,
-    top_n: int | None,
-    min_prob: float,
-    significant_only: bool,
-) -> pd.DataFrame:
-    df = compute_pathway_communication(result, significant_only=significant_only)
-    if pathways is not None:
-        df = df[df["pathway"].isin(pathways)]
-    if mode == "outgoing":
-        df = df.rename(columns={"source": "group"})
-        if groups is not None:
-            df = df[df["group"].isin(groups)]
-    elif mode == "incoming":
-        df = df.rename(columns={"target": "group"})
-        if groups is not None:
-            df = df[df["group"].isin(groups)]
-    else:
-        left = df.rename(columns={"source": "group"}).copy()
-        right = df.rename(columns={"target": "group"}).copy()
-        df = pd.concat([left, right], ignore_index=True)
-        if groups is not None:
-            df = df[df["group"].isin(groups)]
-    flows = df.groupby(["group", "pathway"], observed=True)["prob"].sum().reset_index()
-    flows = flows[flows["prob"] > min_prob]
-    if top_n is not None:
-        keep = flows.groupby("pathway", observed=True)["prob"].sum().sort_values(ascending=False).head(top_n).index
-        flows = flows[flows["pathway"].isin(keep)]
-    return flows.sort_values("prob", ascending=False).reset_index(drop=True)
-
-
 def _stack_available(n: int, *, y0: float = 0.05, y1: float = 0.95, gap: float = 0.014) -> float:
     return max((y1 - y0) - gap * max(n - 1, 0), 0.0)
 
@@ -2367,6 +2441,253 @@ def _stack_layout(totals: pd.Series, *, y0: float = 0.05, y1: float = 0.95, gap:
         spans[key] = (bottom, top)
         cursor = bottom - gap
     return spans
+
+
+def _pathway_river_ax(
+    ax,
+    *,
+    left: dict[str, tuple[float, float]],
+    right: dict[str, tuple[float, float]],
+):
+    """Return a river axis with enough room for dense standalone figures."""
+
+    if ax is not None:
+        return _plain_ax(ax)
+    labels = [str(label) for label in (*left, *right)]
+    longest = max((len(label) for label in labels), default=0)
+    n_labels = max(len(left), len(right))
+    width = min(10.5, 7.0 + 0.035 * max(longest - 24, 0))
+    height = min(9.5, max(5.0, 2.6 + 0.25 * n_labels))
+    _, ax = plt.subplots(figsize=(width, height))
+    _panel_face(ax)
+    return ax
+
+
+def _draw_river_labels(
+    ax,
+    spans: dict[str, tuple[float, float]],
+    *,
+    side: str,
+) -> list:
+    """Draw wrapped, collision-free labels in one pathway-river gutter."""
+
+    if not spans:
+        return []
+    if side not in {"left", "right"}:
+        raise ValueError("`side` must be 'left' or 'right'.")
+
+    ax.figure.canvas.draw()
+    renderer = ax.figure.canvas.get_renderer()
+    labels = [str(label) for label in spans]
+    target_y = np.array([(bottom + top) / 2 for bottom, top in spans.values()], dtype=float)
+    target_px = ax.transData.transform(np.column_stack([np.zeros(len(target_y)), target_y]))[:, 1]
+
+    n_labels = len(labels)
+    fontsize = _river_label_fontsize(n_labels)
+    x_text, horizontal_alignment, x_anchor, x_guide = (
+        (0.035, "right", 0.08, 0.055)
+        if side == "left"
+        else (0.965, "left", 0.92, 0.945)
+    )
+    gutter_edge = -0.55 if side == "left" else 1.55
+    gutter_width_px = abs(
+        ax.transData.transform((x_text, 0.0))[0]
+        - ax.transData.transform((gutter_edge, 0.0))[0]
+    )
+
+    texts = []
+    max_lines = 3
+    for _ in range(6):
+        wrap_width = _river_wrap_width(
+            gutter_width_px,
+            fontsize=fontsize,
+            dpi=ax.figure.dpi,
+        )
+        display_labels = [
+            _wrap_river_label(label, width=wrap_width, max_lines=max_lines)
+            for label in labels
+        ]
+        if texts:
+            for artist, display in zip(texts, display_labels):
+                artist.set_text(display)
+                artist.set_fontsize(fontsize)
+        else:
+            for raw_label, display, y in zip(labels, display_labels, target_y):
+                artist = ax.text(
+                    x_text,
+                    y,
+                    display,
+                    ha=horizontal_alignment,
+                    va="center",
+                    fontsize=fontsize,
+                    linespacing=1.02,
+                    color=INK,
+                    clip_on=False,
+                    gid=f"pyccc-pathway-river-label-{side}",
+                    zorder=4,
+                )
+                # Preserve the unabridged value for downstream inspection when
+                # a very dense panel needs a single-line ellipsis.
+                artist._pyccc_full_label = raw_label
+                texts.append(artist)
+        ax.figure.canvas.draw()
+        heights = np.array(
+            [artist.get_window_extent(renderer).height for artist in texts],
+            dtype=float,
+        )
+        available_px = (
+            ax.transData.transform((0.0, 0.955))[1]
+            - ax.transData.transform((0.0, 0.035))[1]
+        )
+        required_px = float(heights.sum() + max(n_labels - 1, 0) * 2.0)
+        if required_px <= available_px + 0.5:
+            break
+        fitted_size = fontsize * available_px / max(required_px, 1.0)
+        if fitted_size >= 5.5:
+            fontsize = fitted_size
+            continue
+        if max_lines > 1:
+            max_lines -= 1
+            fontsize = max(5.5, min(fontsize, 7.0))
+            continue
+        next_size = max(3.5, fitted_size)
+        if abs(next_size - fontsize) < 0.05:
+            break
+        fontsize = next_size
+
+    ax.figure.canvas.draw()
+    heights = np.array(
+        [artist.get_window_extent(renderer).height for artist in texts],
+        dtype=float,
+    )
+    lower_px = ax.transData.transform((0.0, 0.035))[1]
+    upper_px = ax.transData.transform((0.0, 0.955))[1]
+    placed_px = _pack_river_label_centers(
+        target_px,
+        heights,
+        lower=lower_px,
+        upper=upper_px,
+        gap=2.0,
+    )
+    placed_y = ax.transData.inverted().transform(
+        np.column_stack([np.zeros(len(placed_px)), placed_px])
+    )[:, 1]
+
+    for artist, label_y, anchor_y in zip(texts, placed_y, target_y):
+        artist.set_y(float(label_y))
+        ax.plot(
+            [x_anchor, x_guide],
+            [anchor_y, float(label_y)],
+            color="#8b96a5",
+            linewidth=0.45,
+            alpha=0.58,
+            solid_capstyle="round",
+            clip_on=True,
+            zorder=3,
+        )
+    return texts
+
+
+def _river_label_fontsize(n_labels: int) -> float:
+    if n_labels > 28:
+        return 6.0
+    if n_labels > 20:
+        return 6.8
+    if n_labels > 14:
+        return 7.6
+    return 8.8
+
+
+def _river_wrap_width(gutter_width_px: float, *, fontsize: float, dpi: float) -> int:
+    # DejaVu Sans averages roughly 0.58 em per character.  The conservative
+    # estimate leaves a few pixels for unusually wide glyphs.
+    average_character_px = max(float(fontsize) * float(dpi) / 72.0 * 0.62, 1.0)
+    return max(6, min(36, int((gutter_width_px - 4.0) / average_character_px)))
+
+
+def _wrap_river_label(label: str, *, width: int, max_lines: int) -> str:
+    normalized = " ".join(str(label).split())
+    wrapper = TextWrapper(
+        width=max(int(width), 1),
+        break_long_words=True,
+        break_on_hyphens=True,
+        replace_whitespace=True,
+    )
+    lines = wrapper.wrap(normalized)
+    max_lines = max(int(max_lines), 1)
+    if len(lines) <= max_lines:
+        return "\n".join(lines) or normalized
+    if max_lines == 1:
+        return _middle_ellipsis(normalized, width=max(int(width), 1))
+    leading = lines[: max_lines - 1]
+    remainder = " ".join(lines[max_lines - 1 :])
+    return "\n".join(
+        [*leading, _middle_ellipsis(remainder, width=max(int(width), 1))]
+    )
+
+
+def _middle_ellipsis(value: str, *, width: int) -> str:
+    """Shorten a label while retaining its often-distinctive suffix."""
+
+    value = str(value)
+    width = max(int(width), 1)
+    if len(value) <= width:
+        return value
+    if width == 1:
+        return "…"
+    remaining = width - 1
+    left = max(1, int(np.ceil(remaining * 0.62)))
+    right = max(0, remaining - left)
+    suffix = value[-right:].lstrip() if right else ""
+    prefix = value[:left].rstrip()
+    return f"{prefix}…{suffix}"
+
+
+def _pack_river_label_centers(
+    target: Sequence[float],
+    heights: Sequence[float],
+    *,
+    lower: float,
+    upper: float,
+    gap: float,
+) -> np.ndarray:
+    """Pack display-space label centers without changing their order."""
+
+    target_arr = np.asarray(target, dtype=float)
+    height_arr = np.asarray(heights, dtype=float)
+    if target_arr.size != height_arr.size:
+        raise ValueError("`target` and `heights` must have the same length.")
+    if target_arr.size == 0:
+        return np.array([], dtype=float)
+
+    order = np.argsort(target_arr, kind="stable")
+    desired = target_arr[order]
+    half = height_arr[order] / 2.0
+    available = float(upper - lower)
+    required = float(height_arr.sum() + max(len(height_arr) - 1, 0) * gap)
+    if required > available and required > 0:
+        gap = max(0.0, (available - float(height_arr.sum())) / max(len(height_arr) - 1, 1))
+
+    placed = np.empty_like(desired)
+    placed[0] = max(desired[0], lower + half[0])
+    for index in range(1, len(placed)):
+        minimum = placed[index - 1] + half[index - 1] + half[index] + gap
+        placed[index] = max(desired[index], minimum)
+
+    overflow = placed[-1] + half[-1] - upper
+    if overflow > 0:
+        placed[-1] -= overflow
+        for index in range(len(placed) - 2, -1, -1):
+            maximum = placed[index + 1] - half[index + 1] - half[index] - gap
+            placed[index] = min(placed[index], maximum)
+
+    underflow = lower - (placed[0] - half[0])
+    if underflow > 0:
+        placed += underflow
+
+    out = np.empty_like(placed)
+    out[order] = placed
+    return out
 
 
 def _draw_ribbon(ax, x0: float, x1: float, y0a: float, y0b: float, y1a: float, y1b: float, *, color, alpha: float):
@@ -2454,9 +2775,7 @@ def _circle_positions(groups: Sequence[str]) -> dict[str, tuple[float, float]]:
 
 def _palette(groups: Sequence[str], cmap: str) -> dict[str, object]:
     if cmap == "pyccc_cells":
-        colors = CELLCHAT_PALETTE
-        if len(groups) > len(colors):
-            colors = list(plt.get_cmap("tab20")(np.linspace(0, 1, len(groups))))
+        return categorical_palette(groups)
     else:
         colors = _cmap(cmap)(np.linspace(0, 1, max(len(groups), 1)))
     return {group: colors[i] for i, group in enumerate(groups)}
@@ -2464,10 +2783,7 @@ def _palette(groups: Sequence[str], cmap: str) -> dict[str, object]:
 
 def _categorical_palette(values: Sequence[object]) -> dict[str, object]:
     groups = list(dict.fromkeys(pd.Series(values).dropna().astype(str)))
-    colors = CELLCHAT_PALETTE
-    if len(groups) > len(colors):
-        colors = list(plt.get_cmap("tab20")(np.linspace(0, 1, len(groups))))
-    return {group: colors[i] for i, group in enumerate(groups)}
+    return categorical_palette(groups)
 
 
 def _cmap(cmap: str):
@@ -2512,7 +2828,7 @@ def _draw_curved_edge(
         x, y = start
         circle = plt.Circle((x * 0.88, y * 0.88), 0.135, fill=False, color=color, linewidth=max(lw * 0.72, 0.45), alpha=alpha)
         ax.add_patch(circle)
-        return
+        return circle
     rad = 0.25 if curvature == 0.0 else curvature
     arrow = FancyArrowPatch(
         start,
@@ -2530,6 +2846,7 @@ def _draw_curved_edge(
         zorder=2,
     )
     ax.add_patch(arrow)
+    return arrow
 
 
 def _draw_circle_label(ax, x: float, y: float, label: str, *, scale: float = 1.16) -> None:

@@ -91,11 +91,15 @@
     }
   ],
   "prediction": {
-    "role_model": "animal_esmc300m_lgbm_role_classifiers_v0",
-    "pair_model": "animal_esmc300m_lgbm_pair_ranker_v0",
+    "role_model": "animal_esmc300m_localization_v1",
+    "pair_model": "animal_esmc300m_pair_ranker_v1",
     "density_prior": "auto",
     "embedding_model": "biohub/esmc-300m-2024-12",
-    "embedding_revision": "main",
+    "embedding_revision": "7f10b20ae75017b2dbc884070e03434515709a8d",
+    "embedding_batch_size": 16,
+    "embedding_device": "auto",
+    "embedding_max_sequence_length": 2048,
+    "expression_groupby": "pyccc_group",
     "expression_min_fraction": 0.01,
     "ligand_role_min": 0.20,
     "receptor_role_min": 0.20,
@@ -104,10 +108,17 @@
     "max_candidate_pairs": 2000000,
     "nearest_neighbor_pairs": 500000,
     "nearest_neighbors_per_ligand": 50,
+    "score_batch_size": 50000,
+    "min_gene_match_fraction": 0.60,
     "min_score": 0.50,
     "max_pairs": 50000,
     "max_pairs_per_ligand": 200,
-    "max_pairs_per_receptor": 200
+    "max_pairs_per_receptor": 200,
+    "quality_gates": {
+      "required_splits": ["leave_species_out", "leave_resource_out", "leave_family_out"],
+      "required_baselines": ["degree_prior", "embedding_cosine", "expression_only", "role_only", "density_matched_random", "random"],
+      "min_pr_auc_delta": 0.0
+    }
   },
   "spatial_validation": {
     "distance_kernels": ["contact", "exp"],

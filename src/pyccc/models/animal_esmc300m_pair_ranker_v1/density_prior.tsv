@@ -1,0 +1,2 @@
+clade	density_prior	density_stat	density_source_species	density_source_resources	n_species
+animal	0.004562300464560191	median	human;mouse	CellChatDB;cellphonedb;celltalkdb;connectomedb2020;guide2pharma;hpmr	2

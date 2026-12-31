@@ -97,7 +97,7 @@ def load_cds_translations(
         gene_id = _apply_replacements(_regex_or_default(gene_id_regex, header, transcript_id), gene_id_replacements)
         protein = _translate_cds(cds)
         stop_count = protein.count("*")
-        valid = len(cds) > 0 and len(cds) % 3 == 0 and "N" not in cds and stop_count <= 1 and (stop_count == 0 or protein.endswith("*"))
+        valid = _translation_is_valid(cds, protein)
         records.append(
             {
                 "gene_id": gene_id,
@@ -143,7 +143,7 @@ def load_protein_fasta(
                 "cds_length": 0,
                 "protein_length": len(protein.rstrip("*")),
                 "stop_codon_count": protein.count("*"),
-                "valid_translation": bool(protein) and set(protein).issubset(VALID_AA),
+                "valid_translation": _protein_is_valid(protein),
                 "selected_isoform": False,
             }
         )
@@ -197,13 +197,13 @@ def protein_table_from_adata_var(
             cds = _clean_dna(str(raw_sequence))
             protein = _translate_cds(cds)
             stop_count = protein.count("*")
-            valid = len(cds) > 0 and len(cds) % 3 == 0 and "N" not in cds and stop_count <= 1 and (stop_count == 0 or protein.endswith("*"))
+            valid = _translation_is_valid(cds, protein)
             protein_sequence = protein.rstrip("*")
             cds_sequence = cds
         else:
             protein = _clean_protein(str(raw_sequence))
             stop_count = protein.count("*")
-            valid = bool(protein) and set(protein).issubset(VALID_AA)
+            valid = _protein_is_valid(protein)
             protein_sequence = protein.rstrip("*")
             cds_sequence = ""
         records.append(
@@ -226,15 +226,25 @@ def protein_table_from_adata_var(
     return _select_isoforms(frame, select=select)
 
 
-def match_expression_genes(adata, proteins: pd.DataFrame, *, gene_id_key: str | None = None) -> pd.DataFrame:
+def match_expression_genes(
+    adata,
+    proteins: pd.DataFrame,
+    *,
+    gene_id_key: str | None = None,
+    use_raw: bool = False,
+) -> pd.DataFrame:
     """Report which protein-table genes match the expression matrix identifiers."""
 
+    var = adata.raw.var if use_raw and adata.raw is not None else adata.var
+    var_names = adata.raw.var_names if use_raw and adata.raw is not None else adata.var_names
+    if use_raw and adata.raw is None:
+        raise ValueError("`use_raw=True` requires `adata.raw`.")
     if gene_id_key is None:
-        expression_genes = pd.Index(adata.var_names.astype(str))
+        expression_genes = pd.Index(var_names.astype(str))
     else:
-        if gene_id_key not in adata.var:
-            raise KeyError(f"`{gene_id_key}` is not present in adata.var.")
-        expression_genes = pd.Index(adata.var[gene_id_key].astype(str))
+        if gene_id_key not in var:
+            raise KeyError(f"`{gene_id_key}` is not present in the selected expression var table.")
+        expression_genes = pd.Index(var[gene_id_key].astype(str))
     protein_genes = pd.Index(proteins["gene_id"].astype(str))
     return pd.DataFrame(
         {
@@ -305,11 +315,12 @@ def _first_token(header: str) -> str:
 
 
 def _clean_dna(sequence: str) -> str:
-    return re.sub("[^ACGTN]", "", sequence.upper().replace("U", "T"))
+    compact = re.sub(r"\s+", "", sequence.upper().replace("U", "T"))
+    return re.sub("[^ACGTRYSWKMBDHVN]", "N", compact)
 
 
 def _clean_protein(sequence: str) -> str:
-    return re.sub("[^A-Z*]", "", sequence.upper())
+    return re.sub(r"\s+", "", sequence.upper())
 
 
 def _translate_cds(cds: str) -> str:
@@ -317,3 +328,24 @@ def _translate_cds(cds: str) -> str:
     for idx in range(0, len(cds) - 2, 3):
         amino.append(STANDARD_CODE.get(cds[idx : idx + 3], "X"))
     return "".join(amino)
+
+
+def _translation_is_valid(cds: str, protein: str) -> bool:
+    stop_count = protein.count("*")
+    return (
+        bool(cds)
+        and len(cds) % 3 == 0
+        and set(cds).issubset(set("ACGT"))
+        and stop_count <= 1
+        and (stop_count == 0 or protein.endswith("*"))
+    )
+
+
+def _protein_is_valid(protein: str) -> bool:
+    stop_count = protein.count("*")
+    return (
+        bool(protein)
+        and set(protein).issubset(VALID_AA)
+        and stop_count <= 1
+        and (stop_count == 0 or protein.endswith("*"))
+    )

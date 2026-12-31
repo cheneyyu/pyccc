@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 
@@ -7,10 +8,16 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-project = "pyccc"
-author = "pyccc contributors"
-copyright = "2026, pyccc contributors"
-release = "0.1.0"
+author = "pyCCC contributors"
+copyright = "2026–2027, pyCCC contributors"
+_version_match = re.search(
+    r'^version\s*=\s*"([^"]+)"',
+    (ROOT / "pyproject.toml").read_text(encoding="utf-8"),
+    flags=re.MULTILINE,
+)
+if _version_match is None:
+    raise RuntimeError("Could not resolve the pyccc version from pyproject.toml")
+release = _version_match.group(1)
 
 extensions = [
     "myst_parser",
@@ -26,14 +33,33 @@ source_suffix = {
 }
 master_doc = "index"
 
-html_theme = "alabaster"
 html_static_path = ["_static"]
-html_title = "pyccc"
 
 autosummary_generate = True
-autodoc_typehints = "description"
 napoleon_google_docstring = True
 napoleon_numpy_docstring = True
 myst_enable_extensions = ["colon_fence"]
 
-exclude_patterns = ["_build", "paper/**", "Thumbs.db", ".DS_Store"]
+exclude_patterns = [
+    "_build",
+    "paper/**",
+    "paper_cellgenomics/**",
+    "ccc_discovery/**",
+    "Thumbs.db",
+    ".DS_Store",
+]
+
+project = "pyCCC"
+html_theme = "basic"
+html_title = f"pyCCC {release} documentation"
+html_favicon = "_static/icon.svg"
+html_css_files = ["site.css", "gallery.css"]
+html_js_files = ["site.js"]
+templates_path = ["_templates"]
+html_context = {"mif_art": (ROOT / "docs/_static/mif.svg").read_text(encoding="utf-8")}
+html_show_sourcelink = False
+html_copy_source = False
+autodoc_typehints = "none"
+autodoc_preserve_defaults = True
+pygments_style = "friendly"
+myst_heading_anchors = 3

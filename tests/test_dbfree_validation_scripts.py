@@ -3,14 +3,77 @@ import json
 import subprocess
 import sys
 import tarfile
+from types import SimpleNamespace
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import pytest
 from anndata import AnnData
 
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_prediction_cache_requires_matching_fingerprint_or_explicit_override(tmp_path):
+    runner = _load_script("run_dbfree_spatial_validation")
+    results_dir = tmp_path / "results"
+    results_dir.mkdir()
+    predicted_path = results_dir / "predicted_lr.tsv"
+    pd.DataFrame({"ligand": ["L"], "receptor": ["R"]}).to_csv(predicted_path, sep="\t", index=False)
+    prepared_path = tmp_path / "prepared.h5ad"
+    prepared_path.write_bytes(b"fixture")
+    manifest = {
+        "name": "toy",
+        "species": "toy",
+        "clade": "animal",
+        "protein_fasta": str(tmp_path / "missing.fa"),
+        "prediction": {},
+    }
+
+    with pytest.raises(RuntimeError, match="Refusing to reuse stale or unverified"):
+        runner._load_or_predict_lr(manifest, results_dir, None, {"section": str(prepared_path)})
+
+    reused = runner._load_or_predict_lr(
+        manifest,
+        results_dir,
+        None,
+        {"section": str(prepared_path)},
+        accept_unverified=True,
+    )
+    assert reused[["ligand", "receptor"]].to_dict("records") == [{"ligand": "L", "receptor": "R"}]
+
+
+def test_prediction_fingerprint_changes_with_actual_esmc_weight(tmp_path, monkeypatch):
+    runner = _load_script("run_dbfree_spatial_validation")
+    fasta = tmp_path / "proteins.fa"
+    prepared = tmp_path / "prepared.h5ad"
+    fasta.write_text(">p gene=G\nMAAA\n", encoding="utf-8")
+    prepared.write_bytes(b"prepared")
+    manifest = {
+        "name": "toy",
+        "species": "Toy species",
+        "clade": "animal",
+        "protein_fasta": str(fasta),
+        "prediction": {
+            "embedding_model": "biohub/esmc-300m-2024-12",
+            "embedding_revision": "snapshot-a",
+        },
+    }
+    monkeypatch.setattr(
+        runner,
+        "_esmc_package_revision",
+        lambda: ("snapshot-a", "resolved_package_snapshot", "weights.pth"),
+    )
+    monkeypatch.setattr(runner, "_esmc_package_weight_sha256", lambda: "a" * 64)
+    first = runner._prediction_stage_fingerprint(manifest, {"section": str(prepared)})
+
+    monkeypatch.setattr(runner, "_esmc_package_weight_sha256", lambda: "b" * 64)
+    second = runner._prediction_stage_fingerprint(manifest, {"section": str(prepared)})
+
+    assert first["components"]["schema_version"] == 2
+    assert first["components"]["embedding_runtime"]["model_weight_sha256"] == "a" * 64
+    assert first["fingerprint"] != second["fingerprint"]
 
 
 def test_dbfree_validation_scripts_smoke(tmp_path):
@@ -61,6 +124,8 @@ def test_dbfree_validation_scripts_smoke(tmp_path):
                     "density_prior": "auto",
                     "embedding_model": "biohub/esmc-300m-2024-12",
                     "embedding_revision": "main",
+                    # This offline smoke test supplies its own scores and has no ESM weights.
+                    "embedding_backend": "hash",
                 },
                 "sections": [
                     {
@@ -110,6 +175,7 @@ def test_dbfree_validation_scripts_smoke(tmp_path):
         manifest,
         "--results-dir",
         results,
+        "--accept-unverified-predicted-lr",
         "--smoke-only",
         "--n-permutations",
         "2",
@@ -125,6 +191,7 @@ def test_dbfree_validation_scripts_smoke(tmp_path):
         manifest,
         "--results-dir",
         results,
+        "--accept-unverified-predicted-lr",
         "--smoke-only",
         "--n-permutations",
         "2",
@@ -160,6 +227,7 @@ def test_dbfree_validation_scripts_smoke(tmp_path):
         manifest,
         "--results-dir",
         results,
+        "--accept-unverified-predicted-lr",
         "--smoke-only",
         "--distance-decay-only",
         "--baseline",
@@ -194,12 +262,17 @@ def test_dbfree_validation_scripts_smoke(tmp_path):
     assert normalized_fasta.exists()
     assert "gene=L1" in normalized_fasta.read_text(encoding="utf-8")
     model_summary = pd.read_csv(dataset_dir / "validation_model_card.tsv", sep="\t")
-    assert {"embedding_model_revision", "role_model_checksum16", "pair_model_checksum16", "density_prior_checksum16", "training_resources", "clades_included"}.issubset(model_summary.columns)
+    assert {"embedding_model_revision", "embedding_model_weight_sha256", "role_model_checksum16", "pair_model_checksum16", "density_prior_checksum16", "training_resources", "clades_included"}.issubset(model_summary.columns)
     assert model_summary["embedding_model_revision"].iloc[0] == "main"
     assert model_summary["role_model_manifest"].iloc[0] == "universal_esmc300m_lgbm_role_classifiers_v0"
     assert model_summary["pair_model_manifest"].iloc[0] == "universal_esmc300m_lgbm_pair_ranker_v0"
-    assert model_summary["role_model_path"].str.contains("src/pyccc/models/universal_esmc300m_lgbm_role_classifiers_v0", regex=False).all()
-    assert model_summary["pair_model_path"].str.contains("src/pyccc/models/universal_esmc300m_lgbm_pair_ranker_v0", regex=False).all()
+    # Check the actual installed package root for both a source tree and a wheel.
+    import pyccc
+    root = Path(pyccc.__file__).resolve().parent / "models"
+    for kind, filename in [("role", "role_model.joblib"), ("pair", "lr_link_model.joblib")]:
+        expected = root / model_summary[f"{kind}_model_manifest"].iloc[0]
+        assert (expected / filename).is_file()
+        assert all(Path(value).resolve() == expected for value in model_summary[f"{kind}_model_path"])
     checksum_lengths = model_summary[["role_model_checksum16", "pair_model_checksum16", "density_prior_checksum16"]].fillna("").astype(str).apply(lambda col: col.str.len())
     assert checksum_lengths.ge(16).all().all()
     assert (dataset_dir / "spatial_validation_summary.tsv").exists()
@@ -218,12 +291,16 @@ def test_dbfree_validation_scripts_smoke(tmp_path):
     assert acceptance.returncode != 0
     assert {"data", "sequence", "model", "spatial", "figure", "reproducibility"}.issubset(set(report["category"]))
     model_gates = set(report.loc[report["category"] == "model", "gate"])
-    assert {"role_model_file_exists", "pair_model_card_exists", "density_prior_table_exists", "validation_model_card_has_checksums"}.issubset(model_gates)
+    assert {"role_model_file_exists", "pair_model_card_exists", "pair_model_quality_gates_pass", "density_prior_table_exists", "validation_model_card_has_checksums"}.issubset(model_gates)
     model_gate_status = report.loc[report["category"] == "model"].set_index("gate")["passed"].astype(bool)
     assert model_gate_status.loc["role_model_file_exists"]
     assert model_gate_status.loc["pair_model_file_exists"]
     assert model_gate_status.loc["density_prior_table_exists"]
-    assert model_gate_status.loc["validation_model_card_summary_complete"]
+    assert model_gate_status.loc["validation_model_card_checksums_match"]
+    assert not model_gate_status.loc["validation_model_card_summary_complete"]
+    evidence = report.loc[report["gate"] == "validation_model_card_summary_complete", "evidence"]
+    assert evidence.item() == "missing=; empty=embedding_model_weight_sha256"
+    assert not model_gate_status.loc["pair_model_quality_gates_pass"]
     assert not model_gate_status.loc["density_prior_has_manifest_clade"]
 
 
@@ -291,6 +368,7 @@ def test_acceptance_reproducibility_design_gates(tmp_path):
     ).to_csv(results_dir / "gene_protein_match.tsv", sep="\t", index=False)
     for name in checker.REQUIRED_SPATIAL_OUTPUTS:
         (results_dir / name).write_text("placeholder\n", encoding="utf-8")
+    (results_dir / "validation_model_card.tsv").write_text("placeholder\n", encoding="utf-8")
     topk = pd.DataFrame(
         [
             _design_topk_row(kernel=kernel, null_model=null_model, strategy=strategy, k=k)
@@ -366,8 +444,7 @@ def test_acceptance_reproducibility_design_gates(tmp_path):
             "toy_complete/spatial_validation_distance_decay.tsv",
             "toy_complete/validation_model_card.tsv",
         ):
-            source = tmp_path / relative.replace("/", "_")
-            source.write_text("placeholder\n", encoding="utf-8")
+            source = tmp_path / "results" / relative
             archive.add(source, arcname=relative)
 
     assert checker._download_manifest_gate(manifest, results_dir)["passed"]
@@ -380,6 +457,13 @@ def test_acceptance_reproducibility_design_gates(tmp_path):
     assert global_rows["source_tables_tarball_complete"]["passed"]
     assert global_rows["baseline_tables_exist"]["passed"]
     assert global_rows["paired_section_delta_summary_complete"]["passed"]
+
+    # A source archive from an older model/result version must not satisfy the
+    # current release gates merely because it contains the same member names.
+    (tmp_path / "results" / "baseline_comparison.tsv").write_text("stale archive detector\n", encoding="utf-8")
+    stale_archive = checker._source_tarball_gate(tmp_path / "results", figures_dir)
+    assert not stale_archive["passed"]
+    assert "content_mismatch=baseline_comparison.tsv" in stale_archive["evidence"]
 
 
 def test_baseline_section_delta_skips_nan_baselines():
@@ -401,6 +485,35 @@ def test_baseline_section_delta_skips_nan_baselines():
     assert set(delta["kernel"]) == {"contact"}
     summary = runner._baseline_section_delta_summary(delta)
     assert summary["median_delta_z"].notna().all()
+
+
+def test_prediction_sidecars_write_gene_match_and_summary_atomically(tmp_path):
+    runner = _load_script("run_dbfree_spatial_validation")
+    predicted = SimpleNamespace(
+        metadata={
+            "prediction_summary": pd.DataFrame([{"selected_pair_count": 2}]),
+            "gene_match": pd.DataFrame(
+                {
+                    "gene_id": ["A", "B"],
+                    "in_expression": [True, True],
+                    "in_proteins": [True, False],
+                }
+            ),
+            "gene_match_summary": {
+                "n_expression_genes": 2,
+                "n_protein_genes": 1,
+                "n_matched_genes": 1,
+                "n_expression_only_genes": 1,
+                "n_protein_only_genes": 0,
+            },
+        }
+    )
+    runner._write_prediction_sidecars(predicted, tmp_path)
+
+    assert pd.read_csv(tmp_path / "prediction_summary.tsv", sep="\t").loc[0, "selected_pair_count"] == 2
+    assert pd.read_csv(tmp_path / "gene_protein_match.tsv", sep="\t")["gene_id"].tolist() == ["A", "B"]
+    assert pd.read_csv(tmp_path / "gene_protein_match_summary.tsv", sep="\t").loc[0, "n_matched_genes"] == 1
+    assert pd.read_csv(tmp_path / "gene_protein_match_summary.tsv", sep="\t").loc[0, "matched_fraction"] == 0.5
 
 
 def _topk_row(section: str, *, strategy: str, z: float, p: float, k: int) -> dict[str, object]:

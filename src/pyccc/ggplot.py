@@ -1,22 +1,44 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
 from scipy.cluster.hierarchy import leaves_list, linkage
 
+from ._visual_style import (
+    CELL_COLORS as _CELL_COLORS,
+    DIFF_HIGH,
+    DIFF_LOW,
+    DIFF_MID,
+    EXPR_COLORS as _EXPR_COLORS,
+    PROB_COLORS as _PROB_COLORS,
+    categorical_palette as _categorical_palette,
+)
 from .analysis import CCCResult, compute_pathway_communication
 from .diff import DifferentialCCC, pairwise_pathway_embedding, rank_pathway_similarity, signaling_changes
 from .expression import signaling_expression_frame, signaling_expression_values
 from .patterns import CommunicationPatterns, compute_pathway_clusters, compute_pathway_embedding
+from ._plot_data import (
+    attach_trace as _attach_trace,
+    get_trace_views as _get_trace_views,
+    pathway_flow_table as _pathway_flow_table,
+    prepare_lr_bubbles as _prepare_lr_bubbles,
+    prepare_network_edges as _prepare_network_edges,
+    prepare_pathway_bars as _prepare_pathway_bars,
+)
+from .render_trace import (
+    annotate_svg_mark_ids as _annotate_svg_mark_ids,
+    bind_plotnine_figure as _bind_plotnine_figure,
+    matplotlib_primitives as _matplotlib_primitives,
+    merge_plotnine_export_primitives as _merge_plotnine_export_primitives,
+    write_render_trace_sidecar as _write_render_trace_sidecar,
+)
 
-PROB_COLORS = ["#5e4fa2", "#3288bd", "#66c2a5", "#abdda4", "#e6f598", "#ffffbf", "#fee08b", "#fdae61", "#f46d43", "#d53e4f", "#9e0142"]
-EXPR_COLORS = ["#f7f7f7", "#fee8c8", "#fdbb84", "#e34a33", "#7f0000"]
-DIFF_LOW = "#2b6cb0"
-DIFF_MID = "#f7f7f7"
-DIFF_HIGH = "#b8323b"
-CELL_COLORS = ["#9a5b4f", "#2c7fb8", "#8dd3c7", "#fdb462", "#7b6bb1", "#4daf4a", "#e78ac3", "#a6cee3"]
+PROB_COLORS = list(_PROB_COLORS)
+EXPR_COLORS = list(_EXPR_COLORS)
+CELL_COLORS = list(_CELL_COLORS)
 
 
 def _pn():
@@ -45,29 +67,111 @@ def bubble(
 ):
     """Plotnine version of the CellChat-style ligand-receptor bubble plot."""
 
-    if size_by not in {"prob", "pvalue"}:
-        raise ValueError("`size_by` must be 'prob' or 'pvalue'.")
-    df = _filter_interactions(result, sources=sources, targets=targets, pathways=pathways, significant_only=significant_only).copy()
-    df = _filter_by_pvalue(df, max_pvalue=max_pvalue)
-    df["interaction"] = _interaction_labels(df)
-    if interactions is not None:
-        df = df[df["interaction"].isin(interactions)]
-    if top_n is not None:
-        keep = df.groupby("interaction", observed=True)["prob"].sum().sort_values(ascending=False).head(top_n).index
-        df = df[df["interaction"].isin(keep)]
-    df["pair"] = df["source"].astype(str) + " -> " + df["target"].astype(str)
-    if top_pairs is not None:
-        keep = df.groupby("pair", observed=True)["prob"].sum().sort_values(ascending=False).head(top_pairs).index
-        df = df[df["pair"].isin(keep)]
-    if compact_pairs:
-        df["pair"] = df["pair"].map(_compact_pair)
-    if size_by == "pvalue":
-        df["size_value"] = _pvalue_size(df)
-        size_label = "-log10(pvalue)"
-    else:
-        df["size_value"] = pd.to_numeric(df["prob"], errors="coerce").fillna(0.0)
-        size_label = "probability"
-    return _bubble_plot(df, color="prob", size="size_value", title=title, color_label="probability", size_label=size_label, facet_by=facet_by)
+    trace_view = _prepare_lr_bubbles(
+        result,
+        sources=sources,
+        targets=targets,
+        pathways=pathways,
+        interactions=interactions,
+        top_n=top_n,
+        top_pairs=top_pairs,
+        compact_pairs=compact_pairs,
+        size_by=size_by,
+        max_pvalue=max_pvalue,
+        significant_only=significant_only,
+    )
+    size_label = "-log10(pvalue)" if size_by == "pvalue" else "probability"
+    plot = _bubble_plot(
+        trace_view.marks,
+        color="prob",
+        size="size_value",
+        title=title,
+        color_label="probability",
+        size_label=size_label,
+        facet_by=facet_by,
+    )
+    return _attach_trace(plot, trace_view)
+
+
+def network_edges(
+    result: CCCResult,
+    *,
+    value: str = "prob",
+    pathways: Sequence[str] | None = None,
+    significant_only: bool = False,
+    title: str = "Source-target network",
+):
+    """Plotnine source-target heatmap using the shared edge mapping."""
+
+    pn = _pn()
+    trace_view = _prepare_network_edges(
+        result,
+        value=value,
+        pathway=pathways,
+        significant_only=significant_only,
+    )
+    frame = trace_view.marks.copy()
+    if frame.empty:
+        frame = pd.DataFrame(
+            {
+                "source": [""],
+                "target": [""],
+                "value": [0.0],
+                "mark_id": ["no-interactions"],
+            }
+        )
+    plot = (
+        pn.ggplot(
+            frame,
+            pn.aes(
+                "target",
+                "source",
+                fill="value",
+                label="mark_id",
+            ),
+        )
+        + pn.geom_tile(color="white", size=0.45)
+        + pn.scale_fill_gradientn(
+            colors=PROB_COLORS,
+            name="count" if value == "count" else value,
+            na_value="white",
+        )
+        + pn.labs(title=title, x="Target", y="Source")
+        + _theme()
+        + pn.theme(axis_text_x=pn.element_text(rotation=90, ha="center"))
+    )
+    return _attach_trace(plot, trace_view)
+
+
+def save_ggplot(
+    plot,
+    path: str | Path,
+    *,
+    trace_sidecar: bool = True,
+    **save_kwargs,
+) -> Path:
+    """Save a plotnine object and its mark-to-row JSON sidecar."""
+
+    output = Path(path)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    saved = plot.save_helper(filename=output, **save_kwargs)
+    built_primitives = _bind_plotnine_figure(plot, saved.figure)
+    saved.figure.savefig(**saved.kwargs)
+    if trace_sidecar and _get_trace_views(plot):
+        static_primitives = _matplotlib_primitives(
+            saved.figure,
+            renderer="plotnine",
+            page=1,
+            tight_bbox=False,
+        )
+        primitives = _merge_plotnine_export_primitives(
+            built_primitives,
+            static_primitives,
+        )
+        if output.suffix.lower() == ".svg":
+            _annotate_svg_mark_ids(output, primitives)
+        _write_render_trace_sidecar(output, plot, primitives)
+    return output.resolve()
 
 
 def diff_bubble(
@@ -309,7 +413,7 @@ def signaling_role_scatter(
     pn = _pn()
     df = _signaling_role_scatter_frame(result, pathways=pathways, significant_only=significant_only)
     df = _scatter_label_positions(df)
-    palette = {group: CELL_COLORS[i % len(CELL_COLORS)] for i, group in enumerate(df["group"])}
+    palette = _categorical_palette(df["group"])
     size_breaks = sorted(value for value in df["link_count"].unique() if value > 0)
     plot = (
         pn.ggplot(df, pn.aes("outgoing", "incoming", color="group", size="link_count"))
@@ -462,7 +566,7 @@ def pathway_embedding(
     )
     if cluster:
         cluster_levels = sorted(df["cluster_label"].dropna().astype(str).unique())
-        palette = {level: CELL_COLORS[i % len(CELL_COLORS)] for i, level in enumerate(cluster_levels)}
+        palette = _categorical_palette(cluster_levels)
         plot += pn.scale_color_manual(values=palette, name="Signaling group")
     else:
         plot += pn.scale_color_gradientn(colors=PROB_COLORS, name="pathway probability")
@@ -642,8 +746,10 @@ def rank_signaling(
     """Plotnine horizontal rank plot for pathways or ligand-receptor pairs."""
 
     pn = _pn()
+    trace_view = None
     if level == "pathway":
-        df = result.pathway_summary().head(top_n).copy()
+        trace_view = _prepare_pathway_bars(result, top_n=top_n)
+        df = trace_view.marks.copy()
         y = "pathway"
     elif level in {"lr", "interaction"}:
         df = result.lr_summary().head(top_n).copy()
@@ -653,13 +759,24 @@ def rank_signaling(
         raise ValueError("`level` must be 'pathway' or 'lr'.")
     categories = df[y].astype(str).iloc[::-1].tolist()
     df[y] = pd.Categorical(df[y].astype(str), categories=categories, ordered=True)
-    return (
-        pn.ggplot(df, pn.aes("prob", y))
+    aesthetics = {"x": y, "y": "prob"}
+    if "mark_id" in df.columns:
+        aesthetics["label"] = "mark_id"
+    plot = (
+        pn.ggplot(df, pn.aes(**aesthetics))
         + pn.geom_col(fill="#4f81bd", width=0.72)
-        + pn.labs(title=title or f"Ranked {level}", x="Total probability", y="")
+        + pn.coord_flip()
+        + pn.labs(
+            title=title or f"Ranked {level}",
+            x="",
+            y="Total probability",
+        )
         + _theme()
         + pn.theme(axis_text_y=pn.element_text(size=_rank_axis_text_size(len(categories))))
     )
+    if trace_view is not None:
+        return _attach_trace(plot, trace_view)
+    return plot
 
 
 def rank_signaling_compare(
@@ -783,7 +900,7 @@ def pathway_river(
     ribbons, left_bars, right_bars, labels = _river_frames(flows, result.groups)
     guides = _label_guide_frame(labels)
     headers = pd.DataFrame({"x": [0.13, 0.87], "y": [0.99, 0.99], "label": ["Cell groups", "Signaling pathways"]})
-    palette = {group: CELL_COLORS[i % len(CELL_COLORS)] for i, group in enumerate(left_bars["label"])}
+    palette = _categorical_palette(left_bars["label"])
     label_size = _river_label_size(len(labels))
     return (
         pn.ggplot()
@@ -838,8 +955,8 @@ def pattern_river(
     ribbons, bars, labels = _pattern_river_frames(patterns, top_groups=top_groups, top_pathways=top_pathways)
     guides = _label_guide_frame(labels)
     headers = pd.DataFrame({"x": [0.12, 0.50, 0.88], "y": [0.99, 0.99, 0.99], "label": ["Cell groups", "Patterns", "Signaling pathways"]})
-    group_palette = {group: CELL_COLORS[i % len(CELL_COLORS)] for i, group in enumerate(patterns.group_weights.index)}
-    pattern_palette = {pattern: CELL_COLORS[(i + len(group_palette)) % len(CELL_COLORS)] for i, pattern in enumerate(patterns.group_weights.columns)}
+    group_palette = _categorical_palette(patterns.group_weights.index)
+    pattern_palette = _categorical_palette(patterns.group_weights.columns, offset=len(group_palette))
     label_size = _river_label_size(len(labels))
     return (
         pn.ggplot()
@@ -1282,8 +1399,16 @@ def _bubble_plot(
     else:
         df[x] = df[x].astype(str)
         df[y] = df[y].astype(str)
+    aesthetics = {
+        "x": x,
+        "y": y,
+        "color": color,
+        "size": size,
+    }
+    if "mark_id" in df.columns:
+        aesthetics["label"] = "mark_id"
     plot = (
-        pn.ggplot(df, pn.aes(x, y, color=color, size=size))
+        pn.ggplot(df, pn.aes(**aesthetics))
         + pn.geom_point(alpha=0.92, stroke=0.18)
         + pn.scale_size_area(max_size=8.5, name=size_label)
         + pn.labs(title=title, x="", y="")
@@ -1426,37 +1551,6 @@ def _filter_by_pvalue(df: pd.DataFrame, *, max_pvalue: float | None) -> pd.DataF
         return df
     pvalues = df[pvalue_cols].apply(pd.to_numeric, errors="coerce")
     return df[pvalues.min(axis=1) <= max_pvalue]
-
-
-def _pathway_flow_table(
-    result: CCCResult,
-    *,
-    mode: str,
-    pathways: Sequence[str] | None,
-    groups: Sequence[str] | None,
-    top_n: int | None,
-    min_prob: float,
-    significant_only: bool,
-) -> pd.DataFrame:
-    if mode not in {"outgoing", "incoming", "all"}:
-        raise ValueError("`mode` must be 'outgoing', 'incoming', or 'all'.")
-    df = compute_pathway_communication(result, significant_only=significant_only)
-    if pathways is not None:
-        df = df[df["pathway"].isin(pathways)]
-    if mode == "outgoing":
-        df = df.rename(columns={"source": "group"})
-    elif mode == "incoming":
-        df = df.rename(columns={"target": "group"})
-    else:
-        df = pd.concat([df.rename(columns={"source": "group"}), df.rename(columns={"target": "group"})], ignore_index=True)
-    if groups is not None:
-        df = df[df["group"].isin(groups)]
-    flows = df.groupby(["group", "pathway"], observed=True)["prob"].sum().reset_index()
-    flows = flows[flows["prob"] > min_prob]
-    if top_n is not None:
-        keep = flows.groupby("pathway", observed=True)["prob"].sum().sort_values(ascending=False).head(top_n).index
-        flows = flows[flows["pathway"].isin(keep)]
-    return flows.sort_values("prob", ascending=False).reset_index(drop=True)
 
 
 def _order_heatmap_frame(

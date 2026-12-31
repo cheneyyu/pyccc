@@ -1,0 +1,51 @@
+{% extends "basic/layout.html" %}
+{% block extrahead %}
+{{ super() }}
+<meta name="theme-color" content="#fbfcfa">
+<meta name="description" content="pyCCC 1.0 documentation. Infer cell–cell communication in AnnData, trace scores to individual ligand–receptor pairs and compare cell populations.">
+{% endblock %}
+{% block relbar1 %}{% endblock %}
+{% block relbar2 %}{% endblock %}
+{% block body_tag %}<body class="{% if pagename=='index' %}pc-home{% else %}pc-doc{% endif %}">{% endblock %}
+{% block header %}
+<a class="skip" href="#main">Skip to content</a>
+<header class="mast"><div class="wrap mast-inner">
+<a class="brand" href="{{ pathto('index') }}"><img src="{{ pathto('_static/icon.svg',1) }}" width="36" height="36" alt="">pyCCC<span>1.0</span></a>
+<nav aria-label="Primary">
+<a href="{{ pathto('quickstart') }}">Quickstart</a>
+<a href="{{ pathto('plotting_gallery') }}">Gallery</a>
+<a href="{{ pathto('api') }}">API</a>
+</nav>
+<form class="searchbox" role="search" method="get" action="{{ pathto('search') }}">
+<svg width="17" height="17" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"><circle cx="10" cy="10" r="7"/><path d="m15 15 7 7"/></svg>
+<input id="docquery" type="search" name="q" aria-label="Search documentation" placeholder="Search docs"><kbd>/</kbd>
+</form>
+<a class="source" href="https://github.com/cheneyyu/pyccc" aria-label="pyCCC on GitHub">GitHub ↗</a>
+</div></header>
+{% endblock %}
+{% block content %}
+{% if pagename=='index' %}
+<main class="wrap" id="main">
+{% include "home.html" %}
+</main>
+{% else %}
+<div class="wrap reader">
+<aside class="contents">
+<details open id="navigation"><summary>Documentation</summary>
+<nav aria-label="Documentation">{{ toctree(maxdepth=1,collapse=False,includehidden=True,titles_only=True) }}</nav></details>
+</aside>
+<main id="main">
+<article class="body">{% block body %}{% endblock %}</article>
+<nav class="pager" aria-label="Previous and next">
+{% if prev %}<a href="{{ prev.link|e }}">← {{ prev.title|striptags }}</a>{% endif %}
+{% if next %}<a href="{{ next.link|e }}">{{ next.title|striptags }} →</a>{% endif %}
+</nav></main>
+</div>
+{% endif %}
+{% endblock %}
+{% block footer %}
+<footer><div class="wrap"><span>pyCCC {{ release }}</span>
+<a href="{{ pathto('genindex') }}">Index</a><a href="{{ pathto('search') }}">Search</a>
+<a href="https://github.com/cheneyyu/pyccc/issues">Report an issue ↗</a>
+<a href="https://github.com/cheneyyu/pyccc/blob/main/CITATION.cff">Cite pyCCC ↗</a></div></footer>
+{% endblock %}

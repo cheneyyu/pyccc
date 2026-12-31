@@ -59,14 +59,32 @@ def train_protein_role_classifier(
             }
     output = Path(output_dir)
     output.mkdir(parents=True, exist_ok=True)
-    dump({"models": models, "roles": list(roles), "model": model, "embedding_genes": proteins["gene_id"].astype(str).tolist()}, output / "role_model.joblib")
+    embedding_identities = (
+        [f"{species}::{gene}" for species, gene in zip(proteins["species"].astype(str), proteins["gene_id"].astype(str), strict=True)]
+        if "species" in proteins
+        else proteins["gene_id"].astype(str).tolist()
+    )
+    dump(
+        {
+            "models": models,
+            "roles": list(roles),
+            "model": model,
+            "embedding_genes": proteins["gene_id"].astype(str).tolist(),
+            "embedding_identities": embedding_identities,
+            "entity_key": ["species", "gene_id"] if "species" in proteins else ["gene_id"],
+        },
+        output / "role_model.joblib",
+    )
     card = {
         "model_name": output.name,
         "model_stack": "esmc300m_lgbm_role_classifiers_v0" if model == "lightgbm" else "fixture_or_baseline_role_classifier",
         "model_type": "protein_role_classifier",
         "classifier": model,
+        "role_label_source": "lr_endpoint_proxy",
+        "localization_labels_independent": False,
         "roles": list(roles),
         "n_training_proteins": int(len(proteins)),
+        "entity_key": ["species", "gene_id"] if "species" in proteins else ["gene_id"],
         "embedding_model": _embedding_metadata(embeddings),
         "validation_method": "stratified_holdout",
         "validation_fraction": float(validation_fraction),
@@ -94,28 +112,89 @@ def predict_protein_roles(
 
     if embeddings is None:
         raise ValueError("`embeddings` is required for a trained role model.")
-    payload = model if isinstance(model, dict) else load(resolve_dbfree_model_path(model, expected_file="role_model.joblib") / "role_model.joblib")
+    payload = model if isinstance(model, dict) else load(_resolve_role_model_file(model))
     X = _embedding_matrix(embeddings, genes=proteins["gene_id"].astype(str))
+    expected_dimension = payload.get("embedding_dimension")
+    if expected_dimension is not None and X.shape[1] != int(expected_dimension):
+        raise ValueError(
+            f"Role model expects {int(expected_dimension)} embedding features, got {X.shape[1]}."
+        )
     out = proteins[["gene_id", "protein_id"]].copy()
-    for role in payload["roles"]:
-        score_col = f"{role}_score"
-        clf = payload["models"][role]
-        if isinstance(clf, dict) and "constant" in clf:
-            out[score_col] = float(clf["constant"])
-        else:
-            out[score_col] = _role_model_scores(clf, X)
+    if "roles" in payload:
+        for role in payload["roles"]:
+            out[f"{role}_score"] = _predict_role_task(payload["models"][role], X)
+    elif "tasks" in payload:
+        tasks = {str(task) for task in payload["tasks"]}
+        required = {"secreted", "membrane"}
+        if not required.issubset(tasks):
+            raise ValueError(
+                "A localization-v1 candidate model must contain both `secreted` and `membrane` tasks."
+            )
+        secreted = _predict_role_task(payload["models"]["secreted"], X)
+        membrane = _predict_role_task(payload["models"]["membrane"], X)
+        # Candidate endpoint roles are now grounded in independent localization
+        # predictions.  The duplicate compatibility columns let the bounded
+        # candidate generator keep its established API without calling these
+        # scores biochemical LR evidence.
+        out["secreted_like_score"] = secreted
+        out["membrane_like_score"] = membrane
+        # Ligands can be soluble or membrane-tethered (juxtacrine).  Treating
+        # "ligand" as secreted-only would systematically discard the latter
+        # before the pair ranker ever sees them.
+        out["ligand_like_score"] = np.maximum(secreted, membrane)
+        out["receptor_like_score"] = membrane
+    else:
+        raise ValueError("Unrecognized role-model payload: expected `roles` or localization-v1 `tasks`.")
     for col in ROLE_COLUMNS:
         if col not in out.columns:
             out[col] = 0.0
     return out[["gene_id", "protein_id", *ROLE_COLUMNS]]
 
 
+def _resolve_role_model_file(model: str | Path) -> Path:
+    path = resolve_dbfree_model_path(model)
+    if path.is_file():
+        return path
+    candidates = (path / "role_model.joblib", path / "protein_localization_v1.joblib")
+    for candidate in candidates:
+        if candidate.exists():
+            return candidate
+    raise FileNotFoundError(
+        "Trained role/localization model not found; expected one of: "
+        + ", ".join(str(candidate) for candidate in candidates)
+    )
+
+
+def _predict_role_task(model, X: np.ndarray) -> np.ndarray:
+    if isinstance(model, dict) and "constant" in model:
+        return np.full(len(X), float(model["constant"]), dtype=float)
+    return _role_model_scores(model, X)
+
+
 def _role_training_labels(interactions: pd.DataFrame, embeddings: pd.DataFrame, roles: Sequence[str]) -> pd.DataFrame:
-    genes = embeddings[["gene_id", "embedding"]].copy()
-    ligand_genes = set(interactions.get("ligand_gene", pd.Series(dtype=str)).astype(str))
-    receptor_genes = set(interactions.get("receptor_gene", pd.Series(dtype=str)).astype(str))
-    genes["ligand_like"] = genes["gene_id"].astype(str).isin(ligand_genes)
-    genes["receptor_like"] = genes["gene_id"].astype(str).isin(receptor_genes)
+    identity_columns = ["gene_id", "embedding"]
+    species_scoped = "species" in embeddings and "species" in interactions
+    if species_scoped:
+        identity_columns.insert(0, "species")
+    genes = embeddings[identity_columns].copy()
+    if species_scoped:
+        embedding_keys = list(zip(genes["species"].astype(str), genes["gene_id"].astype(str), strict=True))
+        ligand_genes = set(zip(interactions["species"].astype(str), interactions.get("ligand_gene", pd.Series(dtype=str)).astype(str), strict=True))
+        receptor_genes = set(zip(interactions["species"].astype(str), interactions.get("receptor_gene", pd.Series(dtype=str)).astype(str), strict=True))
+        genes["ligand_like"] = pd.Series(embedding_keys, index=genes.index).isin(ligand_genes)
+        genes["receptor_like"] = pd.Series(embedding_keys, index=genes.index).isin(receptor_genes)
+    else:
+        duplicated = genes["gene_id"].astype(str).duplicated(keep=False)
+        if duplicated.any():
+            shown = ", ".join(genes.loc[duplicated, "gene_id"].astype(str).drop_duplicates().head(5))
+            raise ValueError(
+                "Role training embeddings contain ambiguous gene IDs without species metadata; "
+                f"duplicates include: {shown}."
+            )
+        ligand_genes = set(interactions.get("ligand_gene", pd.Series(dtype=str)).astype(str))
+        receptor_genes = set(interactions.get("receptor_gene", pd.Series(dtype=str)).astype(str))
+        genes["ligand_like"] = genes["gene_id"].astype(str).isin(ligand_genes)
+        genes["receptor_like"] = genes["gene_id"].astype(str).isin(receptor_genes)
     genes["secreted_like"] = genes["ligand_like"]
     genes["membrane_like"] = genes["receptor_like"]
     genes["ecm_like"] = False

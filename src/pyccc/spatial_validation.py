@@ -246,7 +246,9 @@ def _spatial_weight_tables(
         raise ValueError("Groups contain values outside the resolved category levels.")
     n_groups = len(group_levels)
     group_counts = np.bincount(codes, minlength=n_groups).astype(float)
-    denominators = np.maximum(np.outer(group_counts, group_counts), 1.0)
+    denominators = np.outer(group_counts, group_counts)
+    np.fill_diagonal(denominators, group_counts * np.maximum(group_counts - 1.0, 0.0))
+    denominators = np.maximum(denominators, 1.0)
     eye = np.eye(n_groups, dtype=float)
     target_onehot = eye[codes]
     sums = {str(kernel): np.zeros((n_groups, n_groups), dtype=float) for kernel in kernels}
@@ -264,6 +266,8 @@ def _spatial_weight_tables(
                 weights = np.exp(-dist / sigma)
             else:
                 raise ValueError("Distance kernels must be `contact` or `exp`.")
+            local_rows = np.arange(stop - start)
+            weights[local_rows, np.arange(start, stop)] = 0.0
             sums[kernel_name] += source_onehot.T @ (weights @ target_onehot)
     tables = {}
     for kernel_name, weight_sum in sums.items():
@@ -903,19 +907,29 @@ def _distance_decay(
     dist = distance_matrix[np.ix_(keep, keep)] if keep is not None and distance_matrix is not None else distance_matrix
     if dist is None:
         dist = cdist(coords[:, :2], coords[:, :2])
-    bins = np.quantile(dist[np.isfinite(dist)], np.linspace(0, 1, 6))
+    nonself = ~np.eye(len(dist), dtype=bool)
+    finite_nonself = np.isfinite(dist) & nonself
+    if not finite_nonself.any():
+        return _empty_distance_decay()
+    bins = np.quantile(dist[finite_nonself], np.linspace(0, 1, 6))
     bins = np.unique(bins)
     rows = []
     group_levels = sorted(set(groups))
     for left, right in zip(bins[:-1], bins[1:], strict=True):
-        in_bin = (dist >= left) & (dist <= right)
+        in_bin = (dist >= left) & (dist <= right) & nonself
         for lr_row in lr.itertuples(index=False):
             scores = []
             for source in group_levels:
                 s_mask = groups == source
                 for target in group_levels:
                     t_mask = groups == target
-                    spatial_weight = float(in_bin[np.ix_(s_mask, t_mask)].mean())
+                    numerator = float(in_bin[np.ix_(s_mask, t_mask)].sum())
+                    if source == target:
+                        count = int(s_mask.sum())
+                        denominator = count * max(count - 1, 0)
+                    else:
+                        denominator = int(s_mask.sum()) * int(t_mask.sum())
+                    spatial_weight = numerator / denominator if denominator else 0.0
                     expr_score = float(expr_means.loc[source, str(lr_row.ligand)] * expr_means.loc[target, str(lr_row.receptor)])
                     scores.append(expr_score * spatial_weight)
             rows.append(

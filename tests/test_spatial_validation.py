@@ -138,6 +138,26 @@ def test_spatial_weight_tables_match_distance_cache():
         pd.testing.assert_frame_equal(left, right)
 
 
+def test_spatial_weight_tables_exclude_self_pairs_at_zero_radius():
+    coords = np.array([[0.0, 0.0], [10.0, 0.0]])
+    groups = np.array(["A", "A"])
+
+    for distance_matrix in (None, _distance_matrix_cache(coords, max_cells=10)):
+        tables = _spatial_weight_tables(
+            coords,
+            groups,
+            radius=0.0,
+            sigma=2.0,
+            kernels=("contact", "exp"),
+            distance_matrix=distance_matrix,
+        )
+
+        contact = tables["contact"].iloc[0]["spatial_weight"]
+        exp_weight = tables["exp"].iloc[0]["spatial_weight"]
+        assert contact == 0.0
+        assert exp_weight == pytest.approx(np.exp(-5.0))
+
+
 def test_spatial_validation_can_skip_slow_diagnostics():
     adata = AnnData(
         np.array([[5, 0], [4, 0], [0, 3], [0, 4]], dtype=float),

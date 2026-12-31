@@ -1,0 +1,42 @@
+gate_type	split	scope	baseline	model_pr_auc	baseline_pr_auc	delta_pr_auc	observed	threshold	passed	reason
+protocol	protocol	input_design	resource_clade_independence				True	True	True	ok
+protocol	protocol	input_design	within_species_multi_resource_support				all	all resources	True	ok
+protocol	protocol	input_design	held_out_resource_exclusive_positives				74	10	True	ok
+protocol	protocol	input_design	family_fold_balance				0.10360138135175136	0.05	True	ok
+protocol	protocol	input_design	independent_localization_role_scores				True	True	True	ok
+performance	leave_species_out	macro	degree_prior	0.6472254733044314	0.16666666666666666	0.48055880663776473			True	ok
+performance	leave_species_out	worst_fold	degree_prior			0.32007179791781326			True	ok
+performance	leave_species_out	macro	embedding_cosine	0.6472254733044314	0.2504851488003976	0.3967403245040338			True	ok
+performance	leave_species_out	worst_fold	embedding_cosine			0.26313733006473383			True	ok
+performance	leave_species_out	macro	expression_only	0.6472254733044314	0.16666666666666666	0.48055880663776473			True	ok
+performance	leave_species_out	worst_fold	expression_only			0.32007179791781326			True	ok
+performance	leave_species_out	macro	role_only	0.6472254733044314	0.18632843205733501	0.46089704124709635			True	ok
+performance	leave_species_out	worst_fold	role_only			0.30886372550853136			True	ok
+performance	leave_species_out	macro	density_matched_random	0.6472254733044314	0.16806956338326484	0.4791559099211665			True	ok
+performance	leave_species_out	worst_fold	density_matched_random			0.3206682633761897			True	ok
+performance	leave_species_out	macro	random	0.6472254733044314	0.1664783547664761	0.48074711853795526			True	ok
+performance	leave_species_out	worst_fold	random			0.31857193993072164			True	ok
+performance	leave_resource_out	macro	degree_prior	0.5954626396101825	0.18654814757628793	0.4089144920338946			True	ok
+performance	leave_resource_out	worst_fold	degree_prior			0.29865451555251127			True	ok
+performance	leave_resource_out	macro	embedding_cosine	0.5954626396101825	0.24002569929363693	0.3554369403165456			True	ok
+performance	leave_resource_out	worst_fold	embedding_cosine			0.24812049498827632			True	ok
+performance	leave_resource_out	macro	expression_only	0.5954626396101825	0.16666666666666666	0.4287959729435159			True	ok
+performance	leave_resource_out	worst_fold	expression_only			0.3112279546251314			True	ok
+performance	leave_resource_out	macro	role_only	0.5954626396101825	0.1860576766983227	0.4094049629118598			True	ok
+performance	leave_resource_out	worst_fold	role_only			0.2971141890050945			True	ok
+performance	leave_resource_out	macro	density_matched_random	0.5954626396101825	0.1692990074183672	0.4261636321918153			True	ok
+performance	leave_resource_out	worst_fold	density_matched_random			0.3125164925641448			True	ok
+performance	leave_resource_out	macro	random	0.5954626396101825	0.16776790850549647	0.42769473110468603			True	ok
+performance	leave_resource_out	worst_fold	random			0.30803597145312045			True	ok
+performance	leave_family_out	macro	degree_prior	0.33851431291268747	0.16666666666666666	0.1718476462460208			True	ok
+performance	leave_family_out	worst_fold	degree_prior			0.1265896470234252			True	ok
+performance	leave_family_out	macro	embedding_cosine	0.33851431291268747	0.2640619880784407	0.07445232483424674			True	ok
+performance	leave_family_out	worst_fold	embedding_cosine			0.060007705224090435			True	ok
+performance	leave_family_out	macro	expression_only	0.33851431291268747	0.16666666666666666	0.1718476462460208			True	ok
+performance	leave_family_out	worst_fold	expression_only			0.1265896470234252			True	ok
+performance	leave_family_out	macro	role_only	0.33851431291268747	0.17886423983828695	0.15965007307440052			True	ok
+performance	leave_family_out	worst_fold	role_only			0.13049216301859506			True	ok
+performance	leave_family_out	macro	density_matched_random	0.33851431291268747	0.16511766611224568	0.17339664680044178			True	ok
+performance	leave_family_out	worst_fold	density_matched_random			0.12667555742660308			True	ok
+performance	leave_family_out	macro	random	0.33851431291268747	0.16189963126878906	0.1766146816438984			True	ok
+performance	leave_family_out	worst_fold	random			0.12928651897060064			True	ok

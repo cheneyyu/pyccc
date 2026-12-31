@@ -53,3 +53,24 @@ def test_load_gzipped_protein_fasta_normalizes_gene_ids_and_selects_longest(tmp_
 
     assert proteins["gene_id"].tolist() == ["SoyZH13-01G000001", "SoyZH13-01G000002"]
     assert proteins.loc[proteins["gene_id"] == "SoyZH13-01G000001", "protein_id"].iloc[0] == "p2"
+
+
+def test_ambiguous_cds_preserves_reading_frame_and_is_flagged_invalid(tmp_path):
+    fasta = tmp_path / "ambiguous.fa"
+    fasta.write_text(">tx gene=G transcript=T\nATGRYNTAA\n", encoding="utf-8")
+
+    proteins = pc.load_cds_translations(fasta)
+
+    assert proteins.loc[0, "cds_sequence"] == "ATGRYNTAA"
+    assert proteins.loc[0, "protein_sequence"] == "MX"
+    assert not bool(proteins.loc[0, "valid_translation"])
+
+
+def test_internal_protein_stop_is_flagged_invalid(tmp_path):
+    fasta = tmp_path / "internal_stop.fa"
+    fasta.write_text(">p gene=G\nMA*AA\n", encoding="utf-8")
+
+    proteins = pc.load_protein_fasta(fasta)
+
+    assert proteins.loc[0, "protein_sequence"] == "MA*AA"
+    assert not bool(proteins.loc[0, "valid_translation"])

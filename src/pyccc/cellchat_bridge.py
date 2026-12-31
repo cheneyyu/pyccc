@@ -24,15 +24,17 @@ def export_cellchat(
     *,
     lr_table: CellChatDB | pd.DataFrame | None = None,
     group_sizes: Mapping[str, int | float] | pd.Series | None = None,
-    pvalue_default: float = 0.0,
+    pvalue_default: float | None = None,
     copy_r_helper: bool = True,
 ) -> Path:
     """Export a pyccc result as CellChat-compatible bridge files.
 
     The exported directory can be converted to a minimal CellChat R object with
     ``inst/r/pyccc_to_cellchat.R``. The bridge preserves LR/source/target
-    probabilities and p-values; expression matrices are intentionally not
-    reconstructed.
+    probabilities and available p-values. Missing tests are blank by default.
+    An explicit pvalue_default changes only the TSV placeholder. The R helper
+    records their availability and uses 1 for untested entries in @net$pval.
+    Network weights and counts are descriptive sums over all exported scores.
     """
 
     out = Path(out_dir)
@@ -46,7 +48,7 @@ def export_cellchat(
 
     metadata = {
         "format": "pyccc_cellchat_bridge",
-        "version": 1,
+        "version": 2,
         "groupby": result.groupby,
         "condition": result.condition or "",
         "lr_name": result.lr_name,
@@ -54,6 +56,10 @@ def export_cellchat(
         "n_groups": len(groups),
         "n_lr": len(lr),
         "n_interactions": len(interactions),
+        "n_missing_pvalues": int((~interactions["pval_available"]).sum()),
+        "missing_pvalue_placeholder": None if pvalue_default is None else float(pvalue_default),
+        "r_missing_pvalue_sentinel": 1,
+        "summary_scope": "all exported scores without P-value filtering",
         "files": {
             "interactions": "pyccc_cellchat_interactions.tsv",
             "lr": "pyccc_cellchat_lr.tsv",
@@ -75,7 +81,7 @@ def export_cellchat_merged(
     lr_table: CellChatDB | pd.DataFrame | None = None,
     group_sizes_a: Mapping[str, int | float] | pd.Series | None = None,
     group_sizes_b: Mapping[str, int | float] | pd.Series | None = None,
-    pvalue_default: float = 0.0,
+    pvalue_default: float | None = None,
     copy_r_helper: bool = True,
 ) -> Path:
     """Export a two-sample differential result for CellChat comparison plots.
@@ -129,7 +135,7 @@ def export_cellchat_merged(
 
     metadata = {
         "format": "pyccc_cellchat_merged_bridge",
-        "version": 1,
+        "version": 2,
         "label_a": label_a,
         "label_b": label_b,
         "groupby": diff.a.groupby,
@@ -153,14 +159,20 @@ def export_cellchat_merged(
     return out
 
 
-def _cellchat_interaction_tables(result: CCCResult, *, lr_table: CellChatDB | pd.DataFrame | None, pvalue_default: float) -> tuple[pd.DataFrame, pd.DataFrame]:
+def _cellchat_interaction_tables(result: CCCResult, *, lr_table: CellChatDB | pd.DataFrame | None, pvalue_default: float | None) -> tuple[pd.DataFrame, pd.DataFrame]:
     frame = result.interactions.copy()
     if frame.empty:
         required = ["source", "target", "ligand", "receptor", "pathway", "prob"]
         frame = pd.DataFrame(columns=required)
+    if pvalue_default is not None and not (0.0 <= float(pvalue_default) <= 1.0):
+        raise ValueError("pvalue_default must be in [0, 1] or None.")
     if "pvalue" not in frame.columns:
-        frame["pvalue"] = pvalue_default
-    frame["pvalue"] = pd.to_numeric(frame["pvalue"], errors="coerce").fillna(pvalue_default)
+        frame["pvalue"] = np.nan
+    pv = pd.to_numeric(frame["pvalue"], errors="raise").astype(float)
+    if not pv.dropna().between(0, 1).all():
+        raise ValueError("P values must be in [0, 1] or missing.")
+    available = pv.notna()
+    frame["pvalue"] = pv if pvalue_default is None else pv.fillna(float(pvalue_default))
     frame["prob"] = pd.to_numeric(frame["prob"], errors="coerce").fillna(0.0)
 
     lr = _cellchat_lr_table(frame, lr_table)
@@ -201,6 +213,7 @@ def _cellchat_interaction_tables(result: CCCResult, *, lr_table: CellChatDB | pd
             "receptor": frame["receptor"].astype(str),
             "prob": frame["prob"].astype(float),
             "pval": frame["pvalue"].astype(float),
+            "pval_available": available,
             "annotation": annotation,
             "evidence": evidence,
         }

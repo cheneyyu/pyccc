@@ -1,59 +1,54 @@
-# Installation
+# Install pyCCC 1.0
 
-Install directly from GitHub:
-
-```bash
-python -m pip install "pyccc[ggplot,interactive,omnipath] @ git+https://github.com/cheneyyu/pyccc.git@main"
-```
-
-For development, clone the repository and create the local `uv` environment in
-one step:
+Use Python 3.10 or later and Git. In a terminal, create an isolated environment
+and install the tagged release.
 
 ```bash
-git clone https://github.com/cheneyyu/pyccc.git
-cd pyccc
-uv sync --extra dev --extra ggplot --extra interactive --extra omnipath --extra docs
-uv run pytest -q
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install "git+https://github.com/cheneyyu/pyccc.git@v1.0.0"
 ```
 
-Add LIANA support only when you need LIANA import helpers:
+In Windows PowerShell, activate the environment with
+`.\.venv\Scripts\Activate.ps1`. Check the version in the environment that
+will run your analysis.
 
 ```bash
-python -m pip install "pyccc[ggplot,interactive,omnipath,liana] @ git+https://github.com/cheneyyu/pyccc.git@main"
+python -c "import pyccc; print(pyccc.__version__)"
 ```
 
-Add experimental DB-free prediction dependencies only when you need the
-ESMC-300M embedding, LightGBM protein role classifiers, LightGBM pair ranker,
-and clade-aware density prior workflow. The universal LightGBM role and pair
-models are bundled with the package; the `predict` extra installs the runtime
-dependencies needed to use them and to compute ESMC-300M embeddings:
+The expected output is `1.0.0`. The [quickstart](quickstart.md) scores six
+synthetic cells, traces one edge and saves the result. It works offline after
+installation, without R or a GPU.
+
+## Optional features
+
+Install extras in the same environment. For example, to add Plotly and
+plotnine, run
 
 ```bash
-python -m pip install "pyccc[ggplot,interactive,omnipath,predict] @ git+https://github.com/cheneyyu/pyccc.git@main"
+python -m pip install "pyccc[interactive,ggplot] @ git+https://github.com/cheneyyu/pyccc.git@v1.0.0"
 ```
 
-Optional extras:
+| Extra | Use |
+| --- | --- |
+| `interactive` | Interactive Plotly views and HTML export |
+| `ggplot` | Plotnine graphics with `pyccc.ggplot` |
+| `omnipath` | Fetch ligand–receptor records from OmniPath |
+| `liana` | Run LIANA from Python. Reading an existing LIANA table works with the base package. |
+| `predict` | Protein embeddings and experimental sequence ranking with ESM C, PyTorch and LightGBM |
+| `dev` | Run tests with pytest in a source checkout |
+| `docs` | Build the documentation with Sphinx and MyST |
 
-- `ggplot`: plotnine-based plotting functions in `pyccc.ggplot`
-- `interactive`: Plotly-based interactive river plots
-- `omnipath`: OmniPath ligand-receptor database loader
-- `predict`: experimental ESMC-300M/LightGBM DB-free LR prediction dependencies
-- `docs`: Sphinx and MyST dependencies for documentation builds
-- `liana`: LIANA import helpers
+## Data and external programs
 
-Core usage:
-
-```python
-import pyccc as pc
-
-db = pc.load_cellchatdb("human", category="Secreted Signaling")
-mouse_db = pc.load_cellchatdb("mouse", category="Secreted Signaling")
-omni = pc.load_omnipath_interactions("mouse", resources=["CellChatDB", "CellPhoneDB"])
-result = pc.compute_communication(
-    adata,
-    groupby="cell_type",
-    lr_table=db,
-    gene_symbols_key="gene_symbols",
-    score_method="cellchat",
-)
-```
+- **Interaction tables.** Pass a local DataFrame or use `pc.load_lr_table("pairs.tsv")`
+  after `import pyccc as pc`. The first call to `pc.load_cellchatdb("human")`
+  downloads and caches the database. To use a local copy, pass
+  `path="CellChatDB.human.rda"`.
+- **Sequence alignment.** [Reference matching](sequence_alignment.md) requires
+  the NCBI BLAST+ programs `blastp` and `makeblastdb` on your `PATH`. It works
+  with the base Python package and local protein sequences.
+- **Sequence ranking.** The `predict` extra installs Python dependencies.
+  Computing new ESM C embeddings also requires access to the corresponding
+  model weights. Precompute or cache them before working offline.
