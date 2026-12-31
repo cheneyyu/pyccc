@@ -56,7 +56,10 @@ html_favicon = "_static/icon.svg"
 html_css_files = ["site.css", "gallery.css"]
 html_js_files = ["site.js"]
 templates_path = ["_templates"]
-html_context = {"mif_art": (ROOT / "docs/_static/mif.svg").read_text(encoding="utf-8")}
+# Sphinx wraps search hits in SVG text spans. Its highlighter cannot measure
+# <title> or <desc>, and it would also obscure the diagram's numeric labels.
+_mif = (ROOT / "docs/_static/mif.svg").read_text(encoding="utf-8")
+html_context = {"mif_art": re.sub(r"<(title|desc|text) ", r'<\1 class="nohighlight" ', _mif)}
 html_show_sourcelink = False
 html_copy_source = False
 autodoc_typehints = "none"
