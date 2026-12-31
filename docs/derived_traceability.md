@@ -1,98 +1,123 @@
 # Trace a difference between conditions
 
-A change in a pathway score can come from either side of a comparison.
-Use a condition contrast to recover the interactions in each condition, or
-trace a signaling role to the edges that determine it.
+A condition contrast records the contributions from both input results.
+A signaling-role point records each interaction in which a cell group
+acts as sender or receiver. In both cases, `selection.rows` contains the
+source records and `selection.contributions` describes how they enter
+the calculation.
 
 ## Two-parent condition contrast
 
-`prepare_condition_contrast()` accepts two independently fingerprinted
-`CCCResult` objects. It returns a `DerivedTraceResult` whose internal standard
-`CCCResult` stores exact copies of both parents' source rows. These copies keep
-the parent result fingerprint and the upstream `row_instance_id`.
+### 1. Define the two input results
+
+The following synthetic example uses two interactions in the same pathway.
+Fibroblasts send one signal to myeloid cells and another to fibroblasts.
+For experimental data, first check that the scores in both results use
+a [common expression scale](comparisons_v3.md).
 
 ```python
-contrast = pyccc.prepare_condition_contrast(
-    treated,
-    control,
-    label_a="treated",
-    label_b="control",
-    value="prob",
-    by=("source", "target"),
+import pandas as pd
+import pyccc as pc
+
+def make_result(condition, scores):
+    rows = pd.DataFrame({
+        "source": ["fibroblast", "fibroblast"],
+        "target": ["myeloid", "fibroblast"],
+        "ligand": ["L1", "L2"],
+        "receptor": ["R1", "R2"],
+        "pathway": ["P1", "P1"],
+        "prob": scores,
+    })
+    return pc.CCCResult(
+        interactions=rows, groupby="cell_type",
+        groups=["fibroblast", "myeloid"], condition=condition,
+    )
+
+treated = make_result("treated", [2.0, 1.0])
+control = make_result("control", [1.0, 0.25])
+```
+
+### 2. Inspect a difference by sender and receiver
+
+`prepare_condition_contrast()` sums the selected score within each group
+of rows defined by `by`. It subtracts the second result's sum from the
+first. A group present in only one input contributes zero on the missing
+side. Check group coverage before interpreting a difference.
+
+```python
+contrast = pc.prepare_condition_contrast(
+    treated, control, label_a="treated", label_b="control",
+    value="prob", by=("source", "target"),
 )
-
-axis = pyccc.plot_condition_contrast(contrast)
-mark_id = contrast.marks.query(
-    "source == 'fibroblast' and target == 'myeloid'"
-).iloc[0]["mark_id"]
-selection = contrast.trace(mark_id)
+edge = contrast.marks.query("source == 'fibroblast' and target == 'myeloid'").iloc[0]
+selection = contrast.trace(edge["mark_id"])
+print(edge[["value_a", "value_b", "delta"]].to_dict())
+print(selection.contributions[["role", "coefficient"]].to_string(index=False))
 ```
 
-`selection.contributions` contains one record per source-row contribution:
+For the fibroblast to myeloid edge, the treated score is 2.0 and the
+control score is 1.0. The difference is +1.0. The fibroblast to fibroblast
+interaction belongs to a separate group and does not enter this difference.
 
-- `parent_id` identifies the fingerprinted parent and condition role;
-- `upstream_row_instance_id` identifies the row in that parent;
-- `coefficient` is `+1` for condition A and `-1` for condition B;
-- `role` is `condition_a` or `condition_b`.
+| Field in `selection.contributions` | Meaning |
+| --- | --- |
+| `parent_id` | Identifies the input result and its role in the comparison. |
+| `upstream_row_instance_id` | Identifies the original interaction row within that result. |
+| `role` | `condition_a` for treated and `condition_b` for control. |
+| `coefficient` | +1 for a treated row and −1 for a control row. |
 
-The machine-readable transformation DAG has separate parent-selection and
-aggregation nodes followed by a signed-contrast node:
-
-```text
-select A -> aggregate A --\
-                           -> delta = value_A - value_B
-select B -> aggregate B --/
-```
-
-This is a real two-parent transformation. It is not reconstructed from an
-already merged differential table.
-
-The derived result uses the normal archive contract:
+`selection.transformation` records selection and aggregation separately
+for each input, followed by subtraction. The `DerivedTraceResult` stores
+copies of the selected rows and the fingerprints of both input results.
+Save it to repeat the lookup without reopening the two original analyses.
 
 ```python
+axis = pc.plot_condition_contrast(contrast)
 contrast.to_file("contrast.pyccc")
-restored = pyccc.DerivedTraceResult.from_file("contrast.pyccc")
-restored.trace(mark_id)
+restored = pc.DerivedTraceResult.from_file("contrast.pyccc")
+recovered = restored.trace(edge["mark_id"])
+assert recovered.rows.equals(selection.rows)
 ```
 
 ## Signaling-role points
 
-`prepare_signaling_roles()` constructs one point per cell-group/pathway
-combination:
+Use the treated result to examine outgoing and incoming scores for the
+same pathway. `prepare_signaling_roles()` creates one point for each
+cell group and pathway represented in the selected rows.
 
 ```python
-view = pyccc.prepare_signaling_roles(result)
-axis = pyccc.plot_signaling_roles(result, view)
-selection = result.trace(view.marks.loc[0, "mark_id"])
+view = pc.prepare_signaling_roles(treated)
+axis = pc.plot_signaling_roles(treated, view)
+point = view.marks.query("group == 'fibroblast' and pathway == 'P1'").iloc[0]
+selection = treated.trace(point["mark_id"])
+print(point[["outgoing", "incoming", "total"]].to_dict())
+assert len(selection.rows) == 2
+assert len(selection.contributions) == 3
 ```
 
-Its machine formula is:
+Fibroblasts send both interactions, so their outgoing score is 2.0 + 1.0 = 3.0.
+They also receive the autocrine interaction, giving an incoming score of 1.0.
+The total of 4.0 includes that interaction in both roles.
+Use `selection.rows` to count distinct row instances and
+`selection.contributions` to reproduce the role totals.
 
-```text
-outgoing = sum(score where source == group)
-incoming = sum(score where target == group)
-total = outgoing + incoming
-```
+Both plotting functions associate the mark ID with the corresponding
+Matplotlib bar or point. For PDF or SVG export, see
+[static figure lookup](traceability.md#static-svg-pdf-and-report-locators).
 
-The transformation DAG includes a role-fanout node. An autocrine row therefore
-appears twice in `selection.contributions`, once as `outgoing` and once as
-`incoming`, while `selection.rows` returns the unique source-row instance once.
-This distinction prevents a many-to-many contribution mapping from silently
-losing role multiplicity.
+(explicit-visual-surface-boundary)=
+## Supported plots and limitations
 
-Both Matplotlib renderers bind mark identity to the concrete bar or scatter
-point. `save_figure()` writes the normal SVG/PDF primitive locator and trace
-sidecar, and `.pyccc` archives restore the same mapping in a fresh process.
+`pc.traceability_coverage_matrix()` lists the available mappings.
+Network edges, pathway bars, ligand–receptor bubbles, condition contrasts
+and signaling-role points support lookup of the contributing interaction rows.
 
-## Explicit visual-surface boundary
+| Plot or output | Limit of the recorded information |
+| --- | --- |
+| Heatmap | Prepared values are available. Normalization denominators are omitted. |
+| Spatial plot | The mapping does not record how coordinates, graph edges or distances were derived. |
+| Report | Registered marks can be located by page and panel. Transformations applied to the full report are omitted. |
+| Signaling pattern or river plot | The mapping does not cover matrix factorization or flow calculations. |
 
-`traceability_coverage_matrix()` returns the machine-readable coverage table
-used by the software documentation and manuscript source data. Network edges,
-pathway bars, LR bubbles, condition contrasts, and signaling-role points have
-registered source-row mappings. Heatmaps, spatial views, reports, and
-signaling-pattern/river views are marked `partial` or `no` where their
-normalization denominators, spatial graph lineage, report-level transforms,
-or factorization/flow transformations are not yet represented.
-
-The runnable example is
-[`examples/derived_trace_views.py`](https://github.com/cheneyyu/pyccc/blob/v1.0.0/examples/derived_trace_views.py).
+The [complete example](https://github.com/cheneyyu/pyccc/blob/v1.0.0/examples/derived_trace_views.py)
+saves both plots and their associated result archives.

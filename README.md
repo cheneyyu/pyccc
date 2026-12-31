@@ -1,27 +1,73 @@
-[![pyCCC 1.0. A T cell sends two equal MIF scores to a monocyte and a B cell. Different receptor complexes account for the larger share.](docs/_static/cover.svg)](https://pyccc.readthedocs.io/en/latest/)
+# pyCCC
 
-[Documentation](https://pyccc.readthedocs.io/en/latest/) · [Quickstart](docs/quickstart.md) · [Plot gallery](https://pyccc.readthedocs.io/en/latest/plotting_gallery.html) · [Python API](https://pyccc.readthedocs.io/en/latest/api.html) · [What changed in 1.0](CHANGELOG.md)
+[Documentation](https://pyccc.readthedocs.io/en/latest/) · [Protein sequences](https://pyccc.readthedocs.io/en/latest/sequence.html) · [Quickstart](https://pyccc.readthedocs.io/en/latest/quickstart.html) · [Gallery](https://pyccc.readthedocs.io/en/latest/plotting_gallery.html) · [API reference](https://pyccc.readthedocs.io/en/latest/api.html) · [Release 1.0](https://github.com/cheneyyu/pyccc/releases/tag/v1.0.0)
 
-**pyCCC** estimates cell–cell communication from single-cell expression data.
-Use an AnnData object and a ligand–receptor table, or bring in results from
-CellChat or LIANA. You can select a network edge, pathway bar or bubble and
-recover the individual interactions behind it.
+pyCCC estimates cell–cell communication from single-cell expression data in
+AnnData. It can score curated ligand–receptor pairs or **rank candidate pairs
+from protein sequences** when a species lacks an interaction catalogue.
+Each network edge can be traced to its molecular pairs and the cell populations
+that express them.
 
-## Install
+![ESM C embeddings inform pair ranking. BLASTP can annotate the selected pairs. AnnData provides expression for cell population scores.](docs/_static/sequence/overview.svg)
 
-With Python 3.10 or newer, run
+## Installation
+
+Use Python 3.10 or later. The [installation guide](https://pyccc.readthedocs.io/en/latest/installation.html) lists optional dependencies.
 
 ```bash
 python -m pip install "https://github.com/cheneyyu/pyccc/releases/download/v1.0.0/pyccc-1.0.0-py3-none-any.whl"
 ```
 
-The example below runs offline after installation. See the [installation guide](docs/installation.md) for optional plotting backends, sequence models and BLAST+.
+## Predict ligand–receptor pairs from protein sequences
 
-## Same score, different receptors
+For an animal species, start with expression data and a protein FASTA file
+or coding sequences. The bundled models use frozen ESM C 300M embeddings
+to estimate protein localization and rank expressed ligand–receptor pairs.
+The ranker learns from curated human and mouse interactions. It does not
+require an interaction catalogue for the target species.
 
-In the illustration above, the MIF score from T cells is **1.167** for
-both monocytes and B cells. The bands show the contributions of two
-receptor complexes. Reproduce the scores with six synthetic cells below or open the [Jupyter notebook](docs/_static/mif-quickstart.ipynb) to plot the contributions.
+The example requires the [prediction dependencies](https://pyccc.readthedocs.io/en/latest/dbfree_ccc.html#prepare-the-inputs), access to the ESM C weights and matching gene identifiers in `query.fa` and `adata.var_names`.
+
+```python
+import pyccc as pc
+
+result, selected = pc.compute_dbfree_communication(
+    adata, groupby="cell_type", protein_fasta="query.fa",
+    species_name="axolotl", species_hint="animal", return_lr_table=True,
+)
+print(selected.metadata["gene_match_summary"])
+print(selected.interactions[["ligand", "receptor", "selection_score"]].head())
+```
+
+The predicted pair score serves as a prior. For each sender and receiver,
+pyCCC retains the expression score, the prior and their product. In the
+[four-cell example](docs/_static/sequence/weighting.py) below, L1–R1 has
+higher expression support, but L1–R2 has the higher weighted score.
+The priors are assigned for illustration. This example runs with the base package.
+
+![Two synthetic pairs. The prior changes which receptor contributes more to the communication score.](docs/_static/sequence/weighting.svg)
+
+| Analysis | What it tells you |
+| --- | --- |
+| [ESM C ranking](https://pyccc.readthedocs.io/en/latest/dbfree_ccc.html) | Which expressed pairs pass the localization, score and density filters of the bundled LightGBM models. |
+| [Residual ensemble](https://pyccc.readthedocs.io/en/latest/sequence.html#score-a-fixed-list) | How to score a fixed list with a separately fitted model and keep compatibility separate from annotation direction. |
+| [BLASTP matching](https://pyccc.readthedocs.io/en/latest/sequence_alignment.html) | Whether both proteins match the corresponding partners of one reference interaction. Alignment annotations leave scores unchanged. |
+| [Model evaluation](https://pyccc.readthedocs.io/en/latest/predictor_model_card.html) | How the bundled ranker compares with embedding cosine similarity on held-out species, resources and protein families. |
+
+The [BLASTP example](https://raw.githubusercontent.com/cheneyyu/pyccc/main/docs/_static/sequence-example/example.zip) includes
+synthetic proteins and two reference interactions. It runs offline with
+NCBI BLAST+ installed. Sequence compatibility and alignment support
+prioritize candidates for follow-up. Neither establishes binding or
+signaling activity.
+
+## Trace scores for known interactions
+
+In the [six-cell notebook](docs/_static/mif-quickstart.ipynb), T cells
+have the same MIF score towards B cells and monocytes. The receptor
+complex contributing most to the score differs between receivers.
+
+<details>
+<summary>Run the example with the base package</summary>
 
 ```python
 import numpy as np
@@ -56,7 +102,9 @@ Change the target to `'Monocyte'` and the contributions switch. The
 one. See the [walkthrough](docs/quickstart.md) to save and reopen the
 result with the same row identifiers.
 
-## Choose a plot
+</details>
+
+## Plotting
 
 | Ligand and receptor partners | Interactions by cell population | Spatial neighborhoods |
 |:---:|:---:|:---:|
@@ -64,7 +112,7 @@ result with the same row identifiers.
 
 The [gallery](https://pyccc.readthedocs.io/en/latest/plotting_gallery.html) includes the calls that generated these examples. The [trace guide](docs/traceability.md) explains how to retrieve the source rows for supported Matplotlib, plotnine and Plotly marks.
 
-## Work with your own data
+## Analysis guides
 
 | Task | Guide |
 | --- | --- |
@@ -74,8 +122,6 @@ The [gallery](https://pyccc.readthedocs.io/en/latest/plotting_gallery.html) incl
 | Explore understudied species | [Rank pairs with ESM C](docs/dbfree_ccc.md) · [Match pairs with BLASTP](docs/sequence_alignment.md) |
 | Examine spatial evidence | [Spatial enrichment and controls](docs/spatial_validation.md) |
 | Analyze large datasets | [Million-cell benchmark and input preparation](docs/million_cell_scaling.md) |
-
-Sequence ranking and alignment identify candidate pairs. Neither establishes binding or signaling activity. The [workflow guide](docs/sequence.md) explains the inputs and interpretation of each route.
 
 ## Development
 

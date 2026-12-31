@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="810" height="218" viewBox="0 0 810 218" role="img" aria-labelledby="title desc" font-family="Arial, Helvetica, sans-serif">
+<title id="title">Sequence compatibility and annotation direction</title><desc id="desc">The same protein vectors feed four residual networks and an optional direction model. Only the ensemble compatibility is used as a communication prior.</desc>
+<rect width="100%" height="100%" fill="white"/>
+<defs><marker id="head" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto"><path d="M0 1 L9 5 L0 9Z" fill="#526478"/></marker></defs>
+<text x="99" y="27" fill="#172534" font-size="18" text-anchor="middle" font-weight="700">ESM C vectors</text>
+<text x="23" y="74" fill="#172534" font-size="17" text-anchor="middle" font-weight="700">L</text>
+<rect x="45" y="57" width="12.6" height="20.6" fill="#eef2f6"/>
+<rect x="59" y="57" width="12.6" height="20.6" fill="#315f8e"/>
+<rect x="73" y="57" width="12.6" height="20.6" fill="#8caecc"/>
+<rect x="87" y="57" width="12.6" height="20.6" fill="#cdddea"/>
+<rect x="101" y="57" width="12.6" height="20.6" fill="#517da8"/>
+<rect x="115" y="57" width="12.6" height="20.6" fill="#315f8e"/>
+<rect x="129" y="57" width="12.6" height="20.6" fill="#517da8"/>
+<rect x="143" y="57" width="12.6" height="20.6" fill="#cdddea"/>
+<rect x="157" y="57" width="12.6" height="20.6" fill="#8caecc"/>
+<text x="23" y="109" fill="#172534" font-size="17" text-anchor="middle" font-weight="700">R</text>
+<rect x="45" y="92" width="12.6" height="20.6" fill="#517da8"/>
+<rect x="59" y="92" width="12.6" height="20.6" fill="#cdddea"/>
+<rect x="73" y="92" width="12.6" height="20.6" fill="#8caecc"/>
+<rect x="87" y="92" width="12.6" height="20.6" fill="#eef2f6"/>
+<rect x="101" y="92" width="12.6" height="20.6" fill="#cdddea"/>
+<rect x="115" y="92" width="12.6" height="20.6" fill="#cdddea"/>
+<rect x="129" y="92" width="12.6" height="20.6" fill="#517da8"/>
+<rect x="143" y="92" width="12.6" height="20.6" fill="#315f8e"/>
+<rect x="157" y="92" width="12.6" height="20.6" fill="#cdddea"/>
+<path d="M182 84 H240" fill="none" stroke="#526478" stroke-width="1.6" marker-end="url(#head)"/>
+<text x="337" y="27" fill="#172534" font-size="18" text-anchor="middle" font-weight="700">Residual networks</text>
+<path d="M246 85L284 52H385L425 85" fill="none" stroke="#91a4b6" stroke-width="1.3"/>
+<circle cx="284" cy="52" r="6" fill="#315f8e" stroke="white" stroke-width="1.4"/>
+<circle cx="334" cy="52" r="6" fill="#315f8e" stroke="white" stroke-width="1.4"/>
+<circle cx="385" cy="52" r="6" fill="#315f8e" stroke="white" stroke-width="1.4"/>
+<path d="M246 85L284 74H385L425 85" fill="none" stroke="#91a4b6" stroke-width="1.3"/>
+<circle cx="284" cy="74" r="6" fill="#315f8e" stroke="white" stroke-width="1.4"/>
+<circle cx="334" cy="74" r="6" fill="#315f8e" stroke="white" stroke-width="1.4"/>
+<circle cx="385" cy="74" r="6" fill="#315f8e" stroke="white" stroke-width="1.4"/>
+<path d="M246 85L284 96H385L425 85" fill="none" stroke="#91a4b6" stroke-width="1.3"/>
+<circle cx="284" cy="96" r="6" fill="#315f8e" stroke="white" stroke-width="1.4"/>
+<circle cx="334" cy="96" r="6" fill="#315f8e" stroke="white" stroke-width="1.4"/>
+<circle cx="385" cy="96" r="6" fill="#315f8e" stroke="white" stroke-width="1.4"/>
+<path d="M246 85L284 118H385L425 85" fill="none" stroke="#91a4b6" stroke-width="1.3"/>
+<circle cx="284" cy="118" r="6" fill="#315f8e" stroke="white" stroke-width="1.4"/>
+<circle cx="334" cy="118" r="6" fill="#315f8e" stroke="white" stroke-width="1.4"/>
+<circle cx="385" cy="118" r="6" fill="#315f8e" stroke="white" stroke-width="1.4"/>
+<path d="M426 85H483" fill="none" stroke="#526478" stroke-width="1.6" marker-end="url(#head)"/>
+<text x="550" y="79" fill="#172534" font-size="17" text-anchor="middle" font-weight="700">Mean logit</text>
+<text x="550" y="102" fill="#526478" font-size="16" text-anchor="middle" font-weight="400">Sigmoid</text>
+<path d="M616 85H675" fill="none" stroke="#526478" stroke-width="1.6" marker-end="url(#head)"/>
+<text x="741" y="79" fill="#172534" font-size="17" text-anchor="middle" font-weight="700">Pair prior</text>
+<text x="741" y="102" fill="#172534" font-size="16" text-anchor="middle" font-weight="400">model_score</text>
+<path d="M99 125V181H242" fill="none" stroke="#526478" stroke-width="1.6" marker-end="url(#head)"/>
+<text x="337" y="176" fill="#172534" font-size="16" text-anchor="middle" font-weight="700">Ordered difference</text>
+<text x="337" y="199" fill="#526478" font-size="16" text-anchor="middle" font-weight="400">L minus R</text>
+<path d="M426 181H478" fill="none" stroke="#526478" stroke-width="1.6" marker-end="url(#head)"/>
+<text x="550" y="176" fill="#172534" font-size="17" text-anchor="middle" font-weight="700">Logistic model</text>
+<text x="550" y="199" fill="#526478" font-size="16" text-anchor="middle" font-weight="400">Optional</text>
+<path d="M622 181H665" fill="none" stroke="#526478" stroke-width="1.6" marker-end="url(#head)"/>
+<text x="741" y="176" fill="#172534" font-size="17" text-anchor="middle" font-weight="700">Direction</text>
+<text x="741" y="199" fill="#172534" font-size="16" text-anchor="middle" font-weight="400">direction_score</text>
+</svg>

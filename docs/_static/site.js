@@ -18,6 +18,16 @@ document.addEventListener("DOMContentLoaded", () => {
       nav.parentNode.scrollTop = current.offsetTop - nav.parentNode.clientHeight / 2;
     }
   }
+  // A stand-alone vector image can be enlarged on small screens.
+  document.querySelectorAll('.body img[src$=".svg"]').forEach(img => {
+    if (img.closest("a") || !/\/(overview|ranking|alignment|evaluation|weighting|ensemble)\.svg$/.test(img.src)) return;
+    const link = document.createElement("a");
+    link.href = img.src;
+    link.className = "diagram";
+    link.title = "Open full-size diagram";
+    img.before(link);
+    link.append(img);
+  });
   const figure = document.getElementById("mif");
   if (!figure) return;
   const caption = document.getElementById("explain");

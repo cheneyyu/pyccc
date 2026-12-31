@@ -1,15 +1,27 @@
-# Match candidate pairs to reference interactions
+(match-candidate-pairs-to-reference-interactions)=
+# Match both partners with BLASTP
 
-Use `align_lr_sequences` to find query proteins that align to the two partners
-of a directed ligand–receptor record. You can retrieve pairs from sequences
-alone or add evidence to an existing ranking. Both workflows use local NCBI
-BLAST+ and require no trained model. Check that both programs are on your
-`PATH`.
+A pair has reference support when its ligand and receptor match
+the corresponding proteins in the **same directed record**. In the
+example below L1 always matches the ligand in record A. Only R1 also
+matches the receptor in A.
+
+![Three BLASTP outcomes. L1 and R1 match record A. R2 matches a different record. R3 has no receptor hit.](_static/sequence/alignment.svg)
+
+## Run the example
+
+{download}`Download the synthetic proteins, reference table and script <_static/sequence-example/example.zip>`.
+Extract the archive and run these commands in that directory with
+pyCCC and NCBI BLAST+ installed. The example runs offline.
 
 ```bash
 blastp -version
 makeblastdb -version
+python run_example.py
 ```
+
+The script adds alignment annotations to three pairs and checks that
+the original scores and row order are unchanged.
 
 ## Prepare the inputs
 
@@ -33,6 +45,9 @@ Use full-length proteins when possible. Keep multisubunit complexes separate.
 Matching one subunit cannot establish support for an entire complex.
 
 ## Retrieve candidate pairs
+
+Set `species` to the name of your query species. For the downloaded
+example, use `"synthetic_query"` in place of `"axolotl"`.
 
 ```python
 import pandas as pd

@@ -1,0 +1,109 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="810" height="265" viewBox="0 0 810 265" role="img" aria-labelledby="title desc" font-family="Arial, Helvetica, sans-serif">
+<title id="title">From protein sequence to cell populations</title><desc id="desc">ESM C embeddings inform pair ranking. BLASTP adds optional reference annotations. Expression in sender and receiver cells determines the score for each cell pair.</desc>
+<rect width="100%" height="100%" fill="white"/>
+<defs><marker id="head" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto"><path d="M0 1 L9 5 L0 9Z" fill="#526478"/></marker></defs>
+<text x="79" y="26" fill="#172534" font-size="18" text-anchor="middle" font-weight="700">Target proteins</text>
+<text x="288" y="26" fill="#172534" font-size="18" text-anchor="middle" font-weight="700">ESM C embeddings</text>
+<text x="505" y="26" fill="#172534" font-size="18" text-anchor="middle" font-weight="700">Ranked pairs</text>
+<text x="724" y="26" fill="#172534" font-size="18" text-anchor="middle" font-weight="700">Cell populations</text>
+<text x="11" y="70" fill="#172534" font-size="16" text-anchor="start" font-weight="400">L1</text>
+<path d="M42 65h100" fill="none" stroke="#526478" stroke-width="1.2"/>
+<circle cx="44" cy="65" r="5.5" fill="#315f8e" stroke="white" stroke-width="1.4"/>
+<circle cx="56" cy="65" r="5.5" fill="#dbe6ee" stroke="white" stroke-width="1.4"/>
+<circle cx="68" cy="65" r="5.5" fill="#315f8e" stroke="white" stroke-width="1.4"/>
+<circle cx="80" cy="65" r="5.5" fill="#28796e" stroke="white" stroke-width="1.4"/>
+<circle cx="92" cy="65" r="5.5" fill="#b4ceda" stroke="white" stroke-width="1.4"/>
+<circle cx="104" cy="65" r="5.5" fill="#b4ceda" stroke="white" stroke-width="1.4"/>
+<circle cx="116" cy="65" r="5.5" fill="#b4ceda" stroke="white" stroke-width="1.4"/>
+<circle cx="128" cy="65" r="5.5" fill="#769ab8" stroke="white" stroke-width="1.4"/>
+<circle cx="140" cy="65" r="5.5" fill="#315f8e" stroke="white" stroke-width="1.4"/>
+<text x="11" y="99" fill="#172534" font-size="16" text-anchor="start" font-weight="400">R1</text>
+<path d="M42 94h100" fill="none" stroke="#526478" stroke-width="1.2"/>
+<circle cx="44" cy="94" r="5.5" fill="#769ab8" stroke="white" stroke-width="1.4"/>
+<circle cx="56" cy="94" r="5.5" fill="#315f8e" stroke="white" stroke-width="1.4"/>
+<circle cx="68" cy="94" r="5.5" fill="#315f8e" stroke="white" stroke-width="1.4"/>
+<circle cx="80" cy="94" r="5.5" fill="#dbe6ee" stroke="white" stroke-width="1.4"/>
+<circle cx="92" cy="94" r="5.5" fill="#b4ceda" stroke="white" stroke-width="1.4"/>
+<circle cx="104" cy="94" r="5.5" fill="#28796e" stroke="white" stroke-width="1.4"/>
+<circle cx="116" cy="94" r="5.5" fill="#769ab8" stroke="white" stroke-width="1.4"/>
+<circle cx="128" cy="94" r="5.5" fill="#315f8e" stroke="white" stroke-width="1.4"/>
+<circle cx="140" cy="94" r="5.5" fill="#b4ceda" stroke="white" stroke-width="1.4"/>
+<text x="11" y="128" fill="#172534" font-size="16" text-anchor="start" font-weight="400">R2</text>
+<path d="M42 123h100" fill="none" stroke="#526478" stroke-width="1.2"/>
+<circle cx="44" cy="123" r="5.5" fill="#dbe6ee" stroke="white" stroke-width="1.4"/>
+<circle cx="56" cy="123" r="5.5" fill="#b4ceda" stroke="white" stroke-width="1.4"/>
+<circle cx="68" cy="123" r="5.5" fill="#28796e" stroke="white" stroke-width="1.4"/>
+<circle cx="80" cy="123" r="5.5" fill="#315f8e" stroke="white" stroke-width="1.4"/>
+<circle cx="92" cy="123" r="5.5" fill="#b4ceda" stroke="white" stroke-width="1.4"/>
+<circle cx="104" cy="123" r="5.5" fill="#769ab8" stroke="white" stroke-width="1.4"/>
+<circle cx="116" cy="123" r="5.5" fill="#769ab8" stroke="white" stroke-width="1.4"/>
+<circle cx="128" cy="123" r="5.5" fill="#dbe6ee" stroke="white" stroke-width="1.4"/>
+<circle cx="140" cy="123" r="5.5" fill="#315f8e" stroke="white" stroke-width="1.4"/>
+<rect x="218.0" y="51" width="10.4" height="27.6" fill="#517da8"/>
+<rect x="229.8" y="51" width="10.4" height="27.6" fill="#eef2f6"/>
+<rect x="241.6" y="51" width="10.4" height="27.6" fill="#cdddea"/>
+<rect x="253.4" y="51" width="10.4" height="27.6" fill="#315f8e"/>
+<rect x="265.2" y="51" width="10.4" height="27.6" fill="#cdddea"/>
+<rect x="277.0" y="51" width="10.4" height="27.6" fill="#eef2f6"/>
+<rect x="288.8" y="51" width="10.4" height="27.6" fill="#517da8"/>
+<rect x="300.6" y="51" width="10.4" height="27.6" fill="#cdddea"/>
+<rect x="312.4" y="51" width="10.4" height="27.6" fill="#8caecc"/>
+<rect x="324.2" y="51" width="10.4" height="27.6" fill="#8caecc"/>
+<rect x="336.0" y="51" width="10.4" height="27.6" fill="#315f8e"/>
+<rect x="347.8" y="51" width="10.4" height="27.6" fill="#eef2f6"/>
+<rect x="218.0" y="80" width="10.4" height="27.6" fill="#cdddea"/>
+<rect x="229.8" y="80" width="10.4" height="27.6" fill="#8caecc"/>
+<rect x="241.6" y="80" width="10.4" height="27.6" fill="#517da8"/>
+<rect x="253.4" y="80" width="10.4" height="27.6" fill="#315f8e"/>
+<rect x="265.2" y="80" width="10.4" height="27.6" fill="#eef2f6"/>
+<rect x="277.0" y="80" width="10.4" height="27.6" fill="#517da8"/>
+<rect x="288.8" y="80" width="10.4" height="27.6" fill="#8caecc"/>
+<rect x="300.6" y="80" width="10.4" height="27.6" fill="#eef2f6"/>
+<rect x="312.4" y="80" width="10.4" height="27.6" fill="#8caecc"/>
+<rect x="324.2" y="80" width="10.4" height="27.6" fill="#cdddea"/>
+<rect x="336.0" y="80" width="10.4" height="27.6" fill="#315f8e"/>
+<rect x="347.8" y="80" width="10.4" height="27.6" fill="#517da8"/>
+<rect x="218.0" y="109" width="10.4" height="27.6" fill="#cdddea"/>
+<rect x="229.8" y="109" width="10.4" height="27.6" fill="#315f8e"/>
+<rect x="241.6" y="109" width="10.4" height="27.6" fill="#8caecc"/>
+<rect x="253.4" y="109" width="10.4" height="27.6" fill="#cdddea"/>
+<rect x="265.2" y="109" width="10.4" height="27.6" fill="#eef2f6"/>
+<rect x="277.0" y="109" width="10.4" height="27.6" fill="#8caecc"/>
+<rect x="288.8" y="109" width="10.4" height="27.6" fill="#315f8e"/>
+<rect x="300.6" y="109" width="10.4" height="27.6" fill="#517da8"/>
+<rect x="312.4" y="109" width="10.4" height="27.6" fill="#cdddea"/>
+<rect x="324.2" y="109" width="10.4" height="27.6" fill="#eef2f6"/>
+<rect x="336.0" y="109" width="10.4" height="27.6" fill="#8caecc"/>
+<rect x="347.8" y="109" width="10.4" height="27.6" fill="#cdddea"/>
+<text x="432" y="83" fill="#172534" font-size="16" text-anchor="start" font-weight="400">L1 – R2</text>
+<rect x="503" y="71" width="71" height="12" fill="#315f8e"/>
+<text x="432" y="115" fill="#172534" font-size="16" text-anchor="start" font-weight="400">L1 – R1</text>
+<rect x="503" y="103" width="36" height="12" fill="#315f8e"/>
+<path d="M158 94 H201" fill="none" stroke="#526478" stroke-width="1.6" marker-end="url(#head)"/>
+<path d="M377 94 H417" fill="none" stroke="#526478" stroke-width="1.6" marker-end="url(#head)"/>
+<path d="M593 94 H647" fill="none" stroke="#526478" stroke-width="1.6" marker-end="url(#head)"/>
+<path d="M691 87 L750 60" fill="none" stroke="#526478" stroke-width="3" marker-end="url(#head)"/>
+<path d="M691 102 L750 129" fill="none" stroke="#526478" stroke-width="1.5" marker-end="url(#head)"/>
+<circle cx="675" cy="94" r="17" fill="#315f8e" stroke="white" stroke-width="1.4"/>
+<text x="675" y="99" fill="white" font-size="15" text-anchor="middle" font-weight="700">A</text>
+<circle cx="768" cy="53" r="15" fill="#28796e" stroke="white" stroke-width="1.4"/>
+<text x="768" y="58" fill="white" font-size="15" text-anchor="middle" font-weight="700">B</text>
+<circle cx="768" cy="136" r="15" fill="#28796e" stroke="white" stroke-width="1.4"/>
+<text x="768" y="141" fill="white" font-size="15" text-anchor="middle" font-weight="700">C</text>
+<path d="M79 143 V217 H158" fill="none" stroke="#526478" stroke-width="1.6" marker-end="url(#head)"/>
+<text x="273" y="210" fill="#172534" font-size="17" text-anchor="middle" font-weight="700">BLASTP reference hits</text>
+<text x="273" y="234" fill="#526478" font-size="16" text-anchor="middle" font-weight="400">Optional annotation</text>
+<path d="M387 217 H505 V139" fill="none" stroke="#526478" stroke-width="1.6" marker-end="url(#head)" stroke-dasharray="5 4"/>
+<path d="M724 191 V154" fill="none" stroke="#526478" stroke-width="1.6" marker-end="url(#head)"/>
+<rect x="636" y="199" width="9.6" height="11.6" fill="#315f8e"/>
+<rect x="647" y="199" width="9.6" height="11.6" fill="#eef2f6"/>
+<rect x="658" y="199" width="9.6" height="11.6" fill="#cdddea"/>
+<rect x="636" y="212" width="9.6" height="11.6" fill="#eef2f6"/>
+<rect x="647" y="212" width="9.6" height="11.6" fill="#315f8e"/>
+<rect x="658" y="212" width="9.6" height="11.6" fill="#8caecc"/>
+<rect x="636" y="225" width="9.6" height="11.6" fill="#eef2f6"/>
+<rect x="647" y="225" width="9.6" height="11.6" fill="#cdddea"/>
+<rect x="658" y="225" width="9.6" height="11.6" fill="#517da8"/>
+<text x="682" y="212" fill="#172534" font-size="16" text-anchor="start" font-weight="700">AnnData</text>
+<text x="682" y="234" fill="#172534" font-size="16" text-anchor="start" font-weight="400">expression</text>
+</svg>

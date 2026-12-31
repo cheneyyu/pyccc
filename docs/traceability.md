@@ -1,258 +1,218 @@
 # Trace a plot back to its interaction rows
 
-Run the [six-cell example](quickstart.md) first. The same two MIF scores can be explored from the network itself. Each selectable edge has a mark ID, which locates the contributing rows even after saving and reloading the result.
+## Compare the two MIF edges
 
-![The two MIF scores have different receptor contributions.](_static/mif.svg)
+Open `mif.pyccc` from the [six-cell example](quickstart.md). The two edges
+from T cells have the same total score. To compare their receptor contributions,
+select both edges in the MIF network and trace each one by its `mark_id`.
 
-## Identifiers in a saved result
-
-pyccc trace schema 2 separates semantic identity from result state. The
-identity contract is stored in every `.pyccc` archive and `*.trace.json`
-sidecar:
-
-```text
-identity schema          2
-canonicalization         pyccc-canonical-v2
-hash                     SHA-256
-Unicode normalization    NFC
-finite float encoding    IEEE-754 hexadecimal
-missing values           one explicit typed sentinel
-```
-
-## Three row identities
-
-`CCCResult` recomputes four identity columns when it is constructed, prepared,
-traced, or saved:
-
-- `biological_row_key` hashes the semantic fields that are present among
-  `dataset`, `sample`, `condition`, `source`, `target`, `ligand`, `receptor`
-  and `pathway`. Scores and arbitrary metadata do not enter this key.
-- `row_content_hash` hashes every non-identity column. Consequently score,
-  p/q-value, or metadata changes describe a new row state.
-- `row_instance_id` appends an occurrence number to the content hash. Exact
-  duplicate records therefore remain separate and their multiplicity is
-  retained.
-- `row_id` is a compatibility alias of `row_instance_id`; new code should use
-  the explicit name.
-
-Row order and column order do not change the identity multiset. A new
-plot-unrelated metadata column leaves `biological_row_key` unchanged but
-changes `row_content_hash`, `row_instance_id`, the result fingerprint, and
-result-state-specific mark versions. Exact duplicates are indistinguishable
-records: their occurrence suffixes express multiplicity, not an intrinsic
-ordering among identical copies.
-
-Canonical scalars are typed. Strings and column names use NFC normalization;
-booleans and integers do not collide; finite floats use `float.hex()`;
-positive/negative infinity cannot collide with strings; missing values,
-timestamps, timedeltas, sequences, sets and mappings have explicit tags.
-Hash collisions between unequal canonical payloads are detected within a
-table and fail closed.
-
-## Semantic marks and mark versions
-
-Each prepared mark has:
-
-- `semantic_mark_id`, derived from view type, row-affecting filters,
-  aggregation formula, grouping key and canonicalization version;
-- `mark_version_id`, derived from the semantic mark plus the exact result
-  fingerprint;
-- `mark_id`, retained as a compatibility alias of `mark_version_id`.
-
-Thus a pathway bar remains the same *semantic* bar after a score update, while
-its concrete result-state version changes. `PreparedTraceView` similarly
-exposes `semantic_view_id`, `view_version_id`, and the compatibility alias
-`view_id`.
-
-The three currently registered preparation methods are:
-
-- `result.prepare_network_edges()`;
-- `result.prepare_pathway_bars()`;
-- `result.prepare_lr_bubbles()`.
-
-Each returns a backend-neutral `marks` table and an extensible `mapping` table.
-The mapping includes row semantic/content/instance identities plus
-`parent_id`, `coefficient`, and `role`. The serialized view also stores
-`parent_results` and a machine-readable `transformation.steps` list. Direct
-aggregates use coefficient `1.0`; signed contrasts and weighted multi-parent
-views can use the same schema without discarding sign, weight, or parent
-identity.
+### 1. Select the edges
 
 ```python
-view = result.prepare_network_edges(
-    pathway=["TGFb"],
-    significant_only=True,
-)
-mark_id = view.marks.loc[0, "mark_id"]
+import numpy as np
+import pandas as pd
+import pyccc as pc
 
-selection = result.trace(mark_id)
-selection.rows                  # exact row instances, duplicates retained
-selection.contributions         # parent, coefficient, role per instance
-selection.filters
-selection.formula
-selection.transformation        # machine-readable transform steps
-selection.parent_results
-selection.inference_parameters
+result = pc.CCCResult.from_file("mif.pyccc")
+view = result.prepare_network_edges(pathway="MIF")
+edges = view.marks.query("source == 'T'").set_index("target")
 ```
 
-The result fingerprint covers the canonical interaction multiset, analysis
-context, metadata, and provenance. Provenance records the interaction input,
-software/dependency environment, and—when `compute_communication()` is
-used—fingerprints of the selected AnnData expression state and LR table.
+### 2. Recover the interaction rows
+
+`result.trace()` returns a `TraceSelection`. For this network, the sum of
+`prob` across the selected rows equals the edge score. Check each sum before
+rounding the values for display.
+
+```python
+scores = {}
+for target in ["B", "Monocyte"]:
+    edge = edges.loc[target]
+    selection = result.trace(edge["mark_id"])
+    rows = selection.rows
+    assert np.isclose(rows["prob"].sum(), edge["value"])
+    scores[target] = rows.groupby("receptor")["prob"].sum()
+
+print(pd.DataFrame(scores).round(3).to_string())
+```
+
+```text
+                B  Monocyte
+receptor
+CD74_CD44   0.500     0.667
+CD74_CXCR4  0.667     0.500
+```
+
+In these synthetic data, CD74–CXCR4 contributes more to the B cell score,
+whereas CD74–CD44 contributes more to the monocyte score. Both edges sum to
+1.167 after rounding. These scores describe expression of the ligand and
+receptor complexes. They do not establish receptor activation.
+
+### 3. Inspect the calculation
+
+```python
+selection = result.trace(edges.loc["B", "mark_id"])
+print(selection.formula)
+print(selection.filters)
+```
+
+Use `selection.inference_parameters` for the scoring settings and
+`selection.transformation` for the operations that produced the displayed
+value. `selection.parent_results` identifies the input results.
+`selection.contributions` records how each row enters the calculation,
+including its coefficient and role. See
+[condition contrasts and signaling roles](derived_traceability.md) for
+examples where a row carries a negative sign or contributes twice.
 
 ## Start from a rendered primitive
 
-Renderer bindings are implemented for the three registered view types:
-network edges, pathway bars and LR bubbles. They let a user start from the
-artist, point, layer row or static element that was selected instead of first
-locating a row in `view.marks`.
-
-Matplotlib edges and bars carry `gid=mark_id` and are pickable. Bubble
-collections carry one mark ID per point. A GUI pick can be connected directly
-to `result.trace()`:
+A mark is a displayed value, such as a network edge, pathway bar or
+ligand–receptor bubble. The plotting backend associates the drawn object
+with its mark ID. In an interactive Matplotlib session, select an edge to
+print its interaction rows.
 
 ```python
-axis = cp.net_circle(result)
+import matplotlib.pyplot as plt
+import pyccc.plotting as cp
 
-def inspect(selection, event):
-    display(selection.rows)
-    print(selection.filters, selection.formula)
+axis = cp.net_circle(result, pathway="MIF")
 
-pyccc.enable_matplotlib_trace(axis, result, callback=inspect)
+def inspect_edge(selection, event):
+    print(selection.rows[["source", "target", "ligand", "receptor", "prob"]])
+
+connection = pc.enable_matplotlib_trace(axis, result, callback=inspect_edge)
 ```
 
-`trace_matplotlib_pick(result, event)` provides the same resolution for an
-existing pick event.
+Call `plt.show()` to display the figure in an interactive script. To export
+the same figure, save it before closing the window.
 
-Plotly places `mark_id` in `customdata[0]` for every populated heatmap cell,
-bar or bubble. Its hover template exposes the ID, and a browser/Jupyter/Dash
-click payload can be resolved directly:
+| Backend | How to identify a mark |
+| --- | --- |
+| Matplotlib | Edges and bars store the mark ID in `gid`. Bubble collections store one ID per point. Pass a pick event to `pc.trace_matplotlib_pick(result, event)`. |
+| Plotly | Each populated point or cell stores its ID in `customdata[0]`. Pass the click payload to `pc.trace_plotly_event(result, clickData)`. |
+| plotnine | The built layer retains the ID in `label`. Use `pc.plotnine_built_primitives(plot)` to inspect layer and row indices, then `pc.plotnine_mark_id(plot, layer_index=i, row_index=j)` to retrieve the ID. |
 
-```python
-selection = pyccc.trace_plotly_event(result, clickData)
-```
-
-For plotnine, `mark_id` is mapped to the otherwise unused `label` aesthetic.
-It survives scale/stat processing in the post-build layer data:
-
-```python
-plot = cg.bubble(result)
-marks = pyccc.plotnine_built_primitives(plot)
-mark_id = pyccc.plotnine_mark_id(
-    plot,
-    layer_index=marks[0].geometry["layer_index"],
-    row_index=marks[0].geometry["row_index"],
-)
-selection = result.trace(mark_id)
-```
-
-The runnable example is
-[`examples/rendered_mark_trace.py`](https://github.com/cheneyyu/pyccc/blob/v1.0.0/examples/rendered_mark_trace.py).
+The [rendered mark example](https://github.com/cheneyyu/pyccc/blob/v1.0.0/examples/rendered_mark_trace.py)
+includes all three backends.
 
 ## Static SVG, PDF and report locators
 
-`save_figure`, `save_ggplot`, `save_interactive_html` and
-`save_cellchat_report` add a versioned `rendered_primitives` section to the
-normal trace sidecar. Each record stores renderer, view type, mark label,
-primitive path, page, panel and geometry.
-
-- SVG elements carry both `id=mark_id` and
-  `data-pyccc-mark-id=mark_id`; multi-point collections have per-point
-  elements. `trace_svg_element(result, element)` resolves a parsed XML/DOM
-  element.
-- PDF does not expose a portable object model. Its sidecar stores page, panel,
-  visible mark label and a bounding box in exported-page fractions.
-- Plotly HTML retains the mark in the artifact's `customdata`, while the
-  sidecar records curve/point or heatmap row/column indices.
-- plotnine records the built layer/row address together with the exported
-  static geometry.
+When a figure has registered marks, `save_figure()`, `save_ggplot()`,
+`save_interactive_html()` and `save_cellchat_report()` write a
+`*.trace.json` file alongside it. This file, called a sidecar, records
+the mark IDs and their positions. The following example retrieves the
+T cell to B cell edge by its label on the first page of a PDF.
 
 ```python
-archive = pyccc.load_render_trace_sidecar(
-    "network.pdf.trace.json",
-    result=restored,
-)
-primitive = archive.select(
-    renderer="matplotlib",
-    page=1,
-    panel="axes-1",
-    mark_label="fibroblast → myeloid",
-)
-selection = primitive.trace(restored)
+pdf = cp.save_figure(axis.figure, "network.pdf", also_svg=False)
+plt.close(axis.figure)
 
-# Page-fraction coordinates from a PDF viewer are also accepted.
-primitive = archive.select_at(page=1, x=0.46, y=0.72)
+restored = pc.CCCResult.from_file("mif.pyccc")
+archive = pc.load_render_trace_sidecar(f"{pdf}.trace.json", result=restored)
+edge = archive.select(renderer="matplotlib", page=1, mark_label="T → B")
+selected = edge.trace(restored)
+assert selected.rows.equals(selection.rows)
 ```
 
-The renderer records contain only JSON data, not live renderer objects, and
-therefore remain queryable after the original Python session ends.
+`archive.select()` requires exactly one match. If a label appears in several
+panels, specify `panel` as well. The `rendered_primitives` records contain
+the renderer, view type, label, object path, page, panel and geometry.
+
+- **PDF and reports.** `archive.select_at(page=1, x=x, y=y)` takes fractions
+  of the page width and height measured from the lower left. If several
+  bounding boxes contain the point, the smallest one takes precedence.
+- **SVG.** A marked element carries `id` and `data-pyccc-mark-id`.
+  Pass the parsed element to `pc.trace_svg_element(result, element)`.
+  Each point in a collection has its own element.
+- **Plotly HTML.** The sidecar stores curve and point indices or heatmap
+  row and column indices. The HTML retains the ID in `customdata`.
+- **plotnine.** The sidecar stores the built layer and row indices
+  together with the exported geometry.
+
+## Identifiers in a saved result
+
+An identifier can refer to a biological interaction, an exact record or a
+displayed value. Choose the identifier according to what must remain stable
+when the analysis changes.
+
+### Three row identities
+
+| Column | What it identifies |
+| --- | --- |
+| `biological_row_key` | The combination of available `dataset`, `sample`, `condition`, `source`, `target`, `ligand`, `receptor` and `pathway` fields. |
+| `row_content_hash` | All columns except the identity columns, including scores, P values, adjusted P values and row metadata. |
+| `row_instance_id` | One occurrence of a record. An occurrence number appended to the content hash preserves exact duplicates. |
+
+`row_id` is an alias for `row_instance_id`. Reordering rows or columns
+preserves the set of IDs and their counts. The suffixes of identical
+records distinguish copies within a table without assigning a biological
+order. Adding a metadata column changes the content and instance IDs
+but leaves the biological key unchanged.
+
+Identity schema 2 uses SHA-256 and `pyccc-canonical-v2`. Strings and
+column names use Unicode NFC. Finite floats use `float.hex()`. Type tags
+distinguish booleans, integers, infinities, missing values, timestamps,
+timedeltas and containers. Missing values share a single typed representation.
+The reader rejects unsupported identity schemes. If two different records
+in one table produce the same hash, pyCCC raises an error.
+
+### Semantic marks and mark versions
+
+`prepare_network_edges()`, `prepare_pathway_bars()` and
+`prepare_lr_bubbles()` return a `PreparedTraceView`. Its `marks` table
+contains displayed values. Its `mapping` table links them to row IDs,
+`parent_id`, `coefficient` and `role`. Direct sums use a coefficient of 1.
+The serialized view includes `parent_results` and `transformation.steps`.
+
+- `semantic_mark_id` identifies the view type, filters that affect row
+  selection, aggregation formula, grouping key and canonicalization version.
+- `mark_version_id` combines that identity with the result fingerprint.
+  `mark_id` is its compatibility alias.
+- A view has corresponding `semantic_view_id` and `view_version_id`
+  fields. `view_id` is an alias for `view_version_id`.
+
+Updating a score can preserve the semantic ID of a pathway bar while
+changing its version. The fingerprint covers all interaction rows and their
+multiplicities, analysis context, metadata and provenance. Provenance
+includes the software environment and input records. For
+`compute_communication()`, it also includes fingerprints of the selected
+AnnData expression data and ligand–receptor table.
 
 ## Archive schema and migration
 
-`result.to_file("analysis.pyccc")` writes archive format 2, a ZIP container
-with:
+`result.to_file("analysis.pyccc")` writes a ZIP archive in format 2.
+`pc.CCCResult.from_file("analysis.pyccc")` checks the stored hashes and
+restores the column types and registered views.
 
-- `manifest.json`: result context, provenance, identity contract, registered
-  trace-storage references and checksums;
-- `interaction_schema.json`: column names, dtypes and categorical metadata;
-- `interactions.jsonl`: one row array per line.
-- `trace_views.jsonl`, `trace_marks.jsonl`, and `trace_mapping.jsonl`:
-  independently checked, streaming trace metadata and mappings.
+| Archive entry | Contents |
+| --- | --- |
+| `manifest.json` | Analysis context, provenance, identity settings, references to trace files and checksums. |
+| `interaction_schema.json` | Column names, data types and categorical metadata. |
+| `interactions.jsonl` | One array per interaction row. |
+| `trace_views.jsonl`, `trace_marks.jsonl`, `trace_mapping.jsonl` | View definitions, marks and row mappings for registered views. |
 
-JSON Lines is written incrementally rather than materializing a nested
-whole-table or whole-mapping JSON object in the manifest. The reader validates
-all payload hashes and restores the dtype schema. Archive format 1
-(`interactions.json`) remains readable.
-During migration, legacy row IDs are mapped by exact legacy content and
-legacy `mark_id` lookup remains available. A legacy mark cannot retroactively
-acquire a true cross-state semantic identity, so it is explicitly tagged
-`semantic-mark-legacy-*` and its transformation records the migration.
-Unknown future schema/canonicalization/hash versions fail closed.
-
-```python
-result.to_file("analysis.pyccc")
-
-# another process
-restored = pyccc.CCCResult.from_file("analysis.pyccc")
-selection = restored.trace(mark_id)
-```
+The writer streams JSON Lines entries. The reader also accepts format 1
+archives containing `interactions.json`. It matches legacy rows by their
+original content and preserves lookup by the old `mark_id`. Migrated marks
+carry the prefix `semantic-mark-legacy-*` because their original identifiers
+cannot establish identity across result versions. The transformation
+records the migration.
 
 ## Sidecar compatibility and file movement
 
-Sidecar schema 2 defines a **compatible result** as exact equality of the full
-result fingerprint. Subsets and supersets are not accepted, even if all
-referenced row IDs happen to exist. The identity contract and each registered
-view are validated before registration.
+Keep the figure and its sidecar together with their original filenames.
+For more than 50,000 mapping entries, also copy
+`<artifact>.trace.json.mapping.jsonl.gz`. The sidecar records the companion
+filename, schema, entry count and SHA-256 checksum. Smaller mappings remain
+in the sidecar.
 
-For at most 50,000 mapping entries the mapping remains in the JSON sidecar.
-Larger mappings are streamed to
-`<artifact>.trace.json.mapping.jsonl.gz`; the main JSON stores its basename,
-schema, entry count and SHA-256. Artifact, JSON sidecar and mapping companion
-must then be moved or copied together. A missing, truncated or modified
-companion fails closed.
+`restored.load_trace_sidecar("network.pdf.trace.json")` verifies the figure
+by default. Sidecar schema 2 requires the full result fingerprint to match.
+A subset or superset of the interaction rows fails this check even when
+it contains all rows used in the figure.
 
-```python
-restored.load_trace_sidecar("network.pdf.trace.json")
-```
-
-With the default `verify_artifact=True`, the artifact named by the sidecar
-must exist in the same directory and its SHA-256 must match. Moving or copying
-artifact and sidecar together works. Renaming only one file, omitting the
-artifact, editing the artifact, or pairing the sidecar with a different result
-fails closed. For deliberate mapping-only recovery when the visual artifact
-is unavailable, callers must explicitly opt out:
-
-```python
-pyccc.load_trace_sidecar(
-    "network.pdf.trace.json",
-    result=restored,
-    verify_artifact=False,
-)
-```
-
-This checksum is an integrity match, not a digital signature or proof of
-origin.
-
-Matplotlib, plotnine and Plotly preparation routes share the same mark table
-and mapping. Renderer-specific primitive lookup is serialized in the renderer
-extension of the same sidecar schema.
+If the figure is unavailable, use
+`pc.load_trace_sidecar("network.pdf.trace.json", result=restored, verify_artifact=False)`
+to recover the mapping. This option bypasses the figure check only. A missing
+or damaged mapping companion still prevents loading. Checksums detect
+changes to files but do not authenticate their origin.

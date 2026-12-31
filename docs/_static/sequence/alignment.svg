@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="810" height="235" viewBox="0 0 810 235" role="img" aria-labelledby="title desc" font-family="Arial, Helvetica, sans-serif">
+<title id="title">BLASTP support for three query pairs</title><desc id="desc">L1 matches the ligand in record A. R1 matches A, R2 matches B and R3 has no receptor match.</desc>
+<rect width="100%" height="100%" fill="white"/>
+<defs><marker id="head" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto"><path d="M0 1 L9 5 L0 9Z" fill="#526478"/></marker></defs>
+<path d="M270 9V221" fill="none" stroke="#c6d0da" stroke-width="1"/>
+<path d="M540 9V221" fill="none" stroke="#c6d0da" stroke-width="1"/>
+<text x="135" y="27" fill="#172534" font-size="18" text-anchor="middle" font-weight="700">Same record</text>
+<circle cx="76" cy="68" r="20" fill="#315f8e" stroke="white" stroke-width="1.4"/>
+<text x="76" y="74" fill="white" font-size="16" text-anchor="middle" font-weight="700">L1</text>
+<circle cx="194" cy="68" r="20" fill="#28796e" stroke="white" stroke-width="1.4"/>
+<text x="194" y="74" fill="white" font-size="16" text-anchor="middle" font-weight="700">R1</text>
+<path d="M98 68h74" fill="none" stroke="#526478" stroke-width="1.6" marker-end="url(#head)"/>
+<path d="M76 94v37" fill="none" stroke="#526478" stroke-width="1.6" marker-end="url(#head)"/>
+<path d="M194 94v37" fill="none" stroke="#526478" stroke-width="1.6" marker-end="url(#head)"/>
+<text x="76" y="153" fill="#172534" font-size="17" text-anchor="middle" font-weight="700">A</text>
+<text x="76" y="173" fill="#526478" font-size="15" text-anchor="middle" font-weight="400">ligand</text>
+<text x="194" y="153" fill="#172534" font-size="17" text-anchor="middle" font-weight="700">A</text>
+<text x="194" y="173" fill="#526478" font-size="15" text-anchor="middle" font-weight="400">receptor</text>
+<path d="M93 147h84" fill="none" stroke="#526478" stroke-width="1.6" marker-end="url(#head)"/>
+<text x="135" y="213" fill="#172534" font-size="17" text-anchor="middle" font-weight="400">aligned_pair</text>
+<text x="405" y="27" fill="#172534" font-size="18" text-anchor="middle" font-weight="700">Different records</text>
+<circle cx="346" cy="68" r="20" fill="#315f8e" stroke="white" stroke-width="1.4"/>
+<text x="346" y="74" fill="white" font-size="16" text-anchor="middle" font-weight="700">L1</text>
+<circle cx="464" cy="68" r="20" fill="#28796e" stroke="white" stroke-width="1.4"/>
+<text x="464" y="74" fill="white" font-size="16" text-anchor="middle" font-weight="700">R2</text>
+<path d="M368 68h74" fill="none" stroke="#526478" stroke-width="1.6" marker-end="url(#head)"/>
+<path d="M346 94v37" fill="none" stroke="#526478" stroke-width="1.6" marker-end="url(#head)"/>
+<path d="M464 94v37" fill="none" stroke="#526478" stroke-width="1.6" marker-end="url(#head)"/>
+<text x="346" y="153" fill="#172534" font-size="17" text-anchor="middle" font-weight="700">A</text>
+<text x="346" y="173" fill="#526478" font-size="15" text-anchor="middle" font-weight="400">ligand</text>
+<text x="464" y="153" fill="#172534" font-size="17" text-anchor="middle" font-weight="700">B</text>
+<text x="464" y="173" fill="#526478" font-size="15" text-anchor="middle" font-weight="400">receptor</text>
+<text x="405" y="213" fill="#172534" font-size="17" text-anchor="middle" font-weight="400">both_unlinked</text>
+<text x="675" y="27" fill="#172534" font-size="18" text-anchor="middle" font-weight="700">One hit</text>
+<circle cx="616" cy="68" r="20" fill="#315f8e" stroke="white" stroke-width="1.4"/>
+<text x="616" y="74" fill="white" font-size="16" text-anchor="middle" font-weight="700">L1</text>
+<circle cx="734" cy="68" r="20" fill="#28796e" stroke="white" stroke-width="1.4"/>
+<text x="734" y="74" fill="white" font-size="16" text-anchor="middle" font-weight="700">R3</text>
+<path d="M638 68h74" fill="none" stroke="#526478" stroke-width="1.6" marker-end="url(#head)"/>
+<path d="M616 94v37" fill="none" stroke="#526478" stroke-width="1.6" marker-end="url(#head)"/>
+<text x="616" y="153" fill="#172534" font-size="17" text-anchor="middle" font-weight="700">A</text>
+<text x="616" y="173" fill="#526478" font-size="15" text-anchor="middle" font-weight="400">ligand</text>
+<text x="734" y="153" fill="#172534" font-size="17" text-anchor="middle" font-weight="700">–</text>
+<text x="734" y="173" fill="#526478" font-size="15" text-anchor="middle" font-weight="400">no hit</text>
+<text x="675" y="213" fill="#172534" font-size="17" text-anchor="middle" font-weight="400">one_role</text>
+</svg>

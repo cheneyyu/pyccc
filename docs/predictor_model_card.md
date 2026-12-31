@@ -1,15 +1,24 @@
-# Model scope and evaluation
+(model-scope-and-evaluation)=
+# Evaluation of the animal v1 models
 
-The bundled v1 models predict protein localization and rank candidate
-ligand–receptor pairs in animals. Use the [sequence guide](sequence.md)
-to choose a workflow. For the evidence behind a rank, check the held-out
-species, resources and protein families in the model card.
+The bundled LightGBM pair ranker was trained on human and mouse
+interactions from six resources. The comparison below uses cosine
+similarity between protein embeddings as a baseline. Each point is
+the mean area under the precision–recall curve (PR-AUC) across folds
+for one type of holdout.
 
-Each model directory contains a `model_card.json` and tables of evaluation
-metrics. Both v1 models passed their specified thresholds. At runtime,
-pyCCC also checks the animal domain, ESM C weights and density prior.
-The v0 models remain available for historical comparisons and do not
-meet the current thresholds.
+![Mean PR-AUC for the animal v1 ranker and embedding cosine similarity under species, resource and family holdouts.](_static/sequence/evaluation.svg)
+
+The mean PR-AUC was lowest when protein families were held out
+(0.339 for the ranker and 0.264 for cosine similarity). The evaluation
+used sampled unannotated pairs as negatives. These scores describe
+ranking within the evaluation sets. They cannot be read as probabilities
+of binding in a new species.
+
+The values come from `validation_report` in the
+[animal v1 model card](https://github.com/cheneyyu/pyccc/blob/main/src/pyccc/models/animal_esmc300m_pair_ranker_v1/model_card.json).
+They apply only to the bundled ranker. For a separately fitted residual
+ensemble, see [scoring a fixed list](sequence.md#score-a-fixed-list).
 
 ## Bundled animal v1 snapshot
 
@@ -17,12 +26,8 @@ The package ships `animal_esmc300m_localization_v1` and
 `animal_esmc300m_pair_ranker_v1`. Both use ESMC snapshot
 `7f10b20ae75017b2dbc884070e03434515709a8d` with weight SHA256
 `323dff9fbf3fef297a74f4f18b6528e6f2e599b0bcf72b6927516804015becea`.
-The localization card passes 4 task/split gates. The pair card passes 5
-protocol gates plus 36 split/baseline gates; macro PR-AUC is 0.647
-(leave-species), 0.595 (leave-resource), and 0.339 (leave-family), with a
-minimum foldwise PR-AUC gain of 0.060 over all required baselines. Its animal
-density prior is 0.0045623. These are ranking diagnostics under sampled
-pseudo-negatives, not biochemical interaction probabilities.
+The animal density prior is 0.0045623. The [ranking reference](dbfree_architecture.md)
+shows how this value affects the number of selected pairs.
 
 ## Common required fields
 

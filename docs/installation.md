@@ -24,9 +24,9 @@ installation, without R or a GPU.
 ## Downloads
 
 The [1.0 release](https://github.com/cheneyyu/pyccc/releases/tag/v1.0.0)
-includes the wheel, source archive, offline documentation and checksums.
-To read the guides offline, extract `pyccc-1.0.0-docs.zip` and open
-`index.html` in a browser. To install from the tagged source with Git,
+includes the wheel, source archive and offline documentation.
+The updated `pyccc-1.0.0-handbook.zip` includes the sequence workflows
+and examples. Extract the archive and open `index.html` in a browser. To install from the tagged source with Git,
 run
 
 ```bash

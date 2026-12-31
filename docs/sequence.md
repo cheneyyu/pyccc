@@ -1,68 +1,98 @@
-# Choose a protein sequence workflow
+(choose-a-protein-sequence-workflow)=
+# From protein sequences to communication scores
 
-For a species with few annotated ligand–receptor pairs, a candidate can have
-two distinct sources of support. Its protein sequences may resemble those of
-a known pair, or a model trained on annotated pairs may rank it highly. Keep
-these observations separate when interpreting an expression score.
+When a species lacks a curated ligand–receptor catalogue, pyCCC can
+propose pairs from its protein sequences. A sequence score belongs to
+a molecular pair. The expression score for that pair can differ between
+cell populations.
 
-| Starting material | Question | Entry point |
+![Protein sequences feed the ESM C ranker. A separate BLASTP search can annotate the pairs. Cell populations contribute expression.](_static/sequence/overview.svg)
+
+| Available inputs | Analysis | Output |
 | --- | --- | --- |
-| A curated interaction table | Which sender and receiver populations express these partners? | [Score known pairs](quickstart.md) |
-| Query proteins and a directed reference table with sequences | Do both proteins match the partners of a single reference pair? | [Local BLASTP search](sequence_alignment.md) |
-| An animal expression atlas with matching protein or coding sequences | Which expressed pairs does the bundled model prioritize? | [ESM C ranking](dbfree_ccc.md) |
-| A candidate table, cached embeddings and a fitted pair ranker | How does a separately trained model rank this particular set? | [Score a fixed list](#score-a-fixed-list) |
+| Animal proteins or coding sequences and AnnData | [ESM C ranking](dbfree_ccc.md) | Selected pairs and cell population scores |
+| Query proteins and sequences of both partners in known pairs | [BLASTP matching](sequence_alignment.md) | Matching reference records |
+| A fixed list of pairs, embeddings and a fitted ranker | [Score a fixed list](#score-a-fixed-list) | Compatibility scores for those pairs |
+
+If you already have a curated table, [score it directly](analysis.md).
+Neither sequence analysis is required.
+
+## Weight a communication score
+
+For a given sender and receiver, pyCCC multiplies the expression score
+by the pair prior once at the default exponent. In this synthetic example,
+L1–R1 has stronger expression support. L1–R2 has a larger prior, so its
+weighted score is higher.
+
+![Expression 0.667 times prior 0.4 gives 0.267 for L1–R1. Expression 0.500 times 0.8 gives 0.400 for L1–R2.](_static/sequence/weighting.svg)
+
+{download}`Run the four-cell example <_static/sequence/weighting.py>` with
+the base package. The two priors are assigned by hand to isolate the
+effect of weighting. The script computes the expression and communication
+scores without downloading model weights.
 
 ## Combine ranking and reference matching
 
-The following example assumes that the gene identifiers in `query.fa`
-match `adata.var_names`. The [reference table](sequence_alignment.md)
-contains full protein sequences for each partner. Install the
-[prediction dependencies](installation.md) and NCBI BLAST+ first.
-The model requires access to the ESM C 300M weights on first use.
+For an animal dataset, match the gene IDs in `query.fa` to
+`adata.var_names`. Prepare a [directed reference table](sequence_alignment.md#prepare-the-inputs)
+and install the [prediction dependencies and BLAST+](installation.md).
+Use the same query species in both calls.
 
 ```python
 import pandas as pd
 import pyccc as pc
 
 proteins = pc.load_protein_fasta("query.fa")
-reference = pd.read_csv("reference.tsv", sep="\t", keep_default_na=False)
+reference = pd.read_csv("reference.tsv", sep="\t", dtype=str, keep_default_na=False)
 matches = pc.align_lr_sequences(
     proteins.loc[proteins.selected_isoform], reference, species="axolotl"
 )
-
-scores, candidates = pc.compute_dbfree_communication(
-    adata,
-    groupby="cell_type",
-    protein_fasta="query.fa",
-    species_name="axolotl",
-    species_hint="animal",
-    sequence_alignment=matches,
-    return_lr_table=True,
+result, selected = pc.compute_dbfree_communication(
+    adata, groupby="cell_type", protein_fasta="query.fa",
+    species_name="axolotl", species_hint="animal",
+    sequence_alignment=matches, return_lr_table=True,
 )
+print(selected.interactions["lr_sequence_status"].value_counts())
 ```
 
-`matches.templates` retains the supporting reference records.
-`matches.summary` also includes matches outside the model shortlist.
-Passing `sequence_alignment` adds annotations to the selected pairs and
-leaves their numerical scores unchanged. The two methods can share source
-annotations, so agreement does not constitute independent validation.
+`matches.templates` lists the supporting records. Passing
+`sequence_alignment` annotates the selected pairs without changing
+their scores. A reference database may overlap with the training data,
+so the two sources of support can be related.
 
 ## Score a fixed list
 
-Use the following route if you already have a fitted `ProteinPairRanker`.
-Its checkpoint is separate from the [bundled animal models](predictor_model_card.md).
-Use only trusted model files. The pair table identifies species, ligand and
-receptor genes. Embedding keys must match those identifiers.
+Use a fitted `ProteinPairRanker` if you already have a candidate list.
+The symmetric residual ensemble (`sym_ensemble`) combines four networks
+by averaging their compatibility logits. A sigmoid converts the mean
+to a ranking score. Optional calibration uses held-out logits.
+
+![The mean logit from four residual networks gives a pair score. An independent logistic model can score direction.](_static/sequence/ensemble.svg)
+
+Swapping the proteins leaves symmetric compatibility unchanged.
+With `independent_direction=True`, a separate logistic model uses the
+difference between standardized protein vectors to estimate which
+partner is annotated as the ligand.
+
+This route requires your own fitted model or a trusted checkpoint.
+The [bundled animal v1 models](predictor_model_card.md) use LightGBM
+and have separate evaluation results.
+
+| Input | Required columns |
+| --- | --- |
+| `pairs` | `species`, `ligand_gene`, `receptor_gene` |
+| `embeddings` | `species`, `gene_id`, `embedding` with one vector per protein identifier |
 
 ```python
+import pyccc as pc
+
 ranked = pc.score_metric_candidates(pairs, embeddings, model=ranker)
+print(ranked[["ligand", "receptor", "model_score", "direction_score"]].head())
 result = pc.compute_metric_communication(
     adata, "cell_type", ranked, max_pairs=500
 )
 ```
 
-The wrapper multiplies the expression score by the sequence prior once.
-The number of retained pairs limits the search and can change the network.
-Report the ranking model, the eligible proteins, the selection threshold
-and the expression settings. A high model score alone does not establish
-binding, molecular direction or signaling activity.
+Here `model_score` supplies the prior. The optional direction and
+localization scores remain separate. Neither direction nor binding
+can be established from a compatibility score alone.

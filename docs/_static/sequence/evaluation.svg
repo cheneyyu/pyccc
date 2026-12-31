@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="810" height="244" viewBox="0 0 810 244" role="img" aria-labelledby="title desc" font-family="Arial, Helvetica, sans-serif">
+<title id="title">Evaluation of the bundled animal pair ranker</title><desc id="desc">Macro PR-AUC across held-out species, resources and families, compared with embedding cosine similarity.</desc>
+<rect width="100%" height="100%" fill="white"/>
+<defs><marker id="head" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto"><path d="M0 1 L9 5 L0 9Z" fill="#526478"/></marker></defs>
+<circle cx="200" cy="18" r="5.8" fill="white" stroke="#526478" stroke-width="1.4"/>
+<text x="214" y="24" fill="#172534" font-size="16" text-anchor="start" font-weight="400">Embedding cosine</text>
+<circle cx="447" cy="18" r="5.8" fill="#315f8e" stroke="#315f8e" stroke-width="1.4"/>
+<text x="461" y="24" fill="#172534" font-size="16" text-anchor="start" font-weight="400">Animal v1 ranker</text>
+<path d="M198 43V190" fill="none" stroke="#dbe1e8" stroke-width="1"/>
+<text x="198" y="211" fill="#526478" font-size="15" text-anchor="middle" font-weight="400">0.0</text>
+<path d="M277 43V190" fill="none" stroke="#dbe1e8" stroke-width="1"/>
+<text x="277" y="211" fill="#526478" font-size="15" text-anchor="middle" font-weight="400">0.1</text>
+<path d="M356 43V190" fill="none" stroke="#dbe1e8" stroke-width="1"/>
+<text x="356" y="211" fill="#526478" font-size="15" text-anchor="middle" font-weight="400">0.2</text>
+<path d="M435 43V190" fill="none" stroke="#dbe1e8" stroke-width="1"/>
+<text x="435" y="211" fill="#526478" font-size="15" text-anchor="middle" font-weight="400">0.3</text>
+<path d="M514 43V190" fill="none" stroke="#dbe1e8" stroke-width="1"/>
+<text x="514" y="211" fill="#526478" font-size="15" text-anchor="middle" font-weight="400">0.4</text>
+<path d="M593 43V190" fill="none" stroke="#dbe1e8" stroke-width="1"/>
+<text x="593" y="211" fill="#526478" font-size="15" text-anchor="middle" font-weight="400">0.5</text>
+<path d="M672 43V190" fill="none" stroke="#dbe1e8" stroke-width="1"/>
+<text x="672" y="211" fill="#526478" font-size="15" text-anchor="middle" font-weight="400">0.6</text>
+<path d="M751 43V190" fill="none" stroke="#dbe1e8" stroke-width="1"/>
+<text x="751" y="211" fill="#526478" font-size="15" text-anchor="middle" font-weight="400">0.7</text>
+<text x="7" y="72" fill="#172534" font-size="16" text-anchor="start" font-weight="400">Species (2 folds)</text>
+<path d="M395.8832675523141 66H709.3081239105009" fill="none" stroke="#98aab9" stroke-width="2"/>
+<circle cx="395.8832675523141" cy="66" r="5.8" fill="white" stroke="#526478" stroke-width="1.4"/>
+<text x="383.8832675523141" y="71" fill="#172534" font-size="16" text-anchor="end" font-weight="400">0.250</text>
+<circle cx="709.3081239105009" cy="66" r="5.8" fill="#315f8e" stroke="#315f8e" stroke-width="1.4"/>
+<text x="721.3081239105009" y="71" fill="#172534" font-size="16" text-anchor="start" font-weight="400">0.647</text>
+<text x="7" y="125" fill="#172534" font-size="16" text-anchor="start" font-weight="400">Resource (6 folds)</text>
+<path d="M387.6203024419732 119H668.4154852920442" fill="none" stroke="#98aab9" stroke-width="2"/>
+<circle cx="387.6203024419732" cy="119" r="5.8" fill="white" stroke="#526478" stroke-width="1.4"/>
+<text x="375.6203024419732" y="124" fill="#172534" font-size="16" text-anchor="end" font-weight="400">0.240</text>
+<circle cx="668.4154852920442" cy="119" r="5.8" fill="#315f8e" stroke="#315f8e" stroke-width="1.4"/>
+<text x="680.4154852920442" y="124" fill="#172534" font-size="16" text-anchor="start" font-weight="400">0.595</text>
+<text x="7" y="178" fill="#172534" font-size="16" text-anchor="start" font-weight="400">Family (3 folds)</text>
+<path d="M406.60897058196815 172H465.4263072010231" fill="none" stroke="#98aab9" stroke-width="2"/>
+<circle cx="406.60897058196815" cy="172" r="5.8" fill="white" stroke="#526478" stroke-width="1.4"/>
+<text x="394.60897058196815" y="177" fill="#172534" font-size="16" text-anchor="end" font-weight="400">0.264</text>
+<circle cx="465.4263072010231" cy="172" r="5.8" fill="#315f8e" stroke="#315f8e" stroke-width="1.4"/>
+<text x="477.4263072010231" y="177" fill="#172534" font-size="16" text-anchor="start" font-weight="400">0.339</text>
+<text x="468" y="238" fill="#172534" font-size="16" text-anchor="middle" font-weight="400">Mean area under the precision–recall curve</text>
+</svg>

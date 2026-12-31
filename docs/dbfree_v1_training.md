@@ -1,16 +1,19 @@
-# DB-Free v1 Training and Release Gate
+(db-free-v1-training-and-release-gate)=
+# Training the animal v1 models
 
-DB-free v1 is a fail-closed training protocol. The bundled animal v1 role and
-pair artifacts satisfy the model-level release gates and are the production
-defaults for explicit animal-clade calls. The bundled v0 role and pair artifacts
-have `artifact_status = legacy_retraining_required` and remain rejected. A
-publication-level v1 claim additionally requires the real-data acceptance report
-to verify current artifact checksums; failed v1 and v0 outputs remain limited to
-reproducibility, engineering, and hypothesis-generation use.
+The animal v1 workflow fits two types of models. The localization
+classifiers use reviewed annotations for individual proteins. The
+pair ranker uses human and mouse interactions, protein embeddings
+and localization scores. The [model evaluation](predictor_model_card.md)
+reports performance on held-out species, resources and protein families.
 
-## Required evidence chain
+Use the [prediction tutorial](dbfree_ccc.md) to run the bundled models.
+The steps below are for rebuilding them from training data.
 
-| Stage | Script | Fail-closed contract |
+(required-evidence-chain)=
+## Training inputs and outputs
+
+| Stage | Script | Checks |
 | --- | --- | --- |
 | Human multi-resource positives | `prepare_dbfree_v1_training_data.py` | At least three curated resources, sequence-resolved endpoints, usable resource-exclusive positives, and explicit resource provenance. |
 | Animal corpus assembly | `assemble_dbfree_v1_animal_corpus.py` | Species-scoped `(species, gene_id)` identities, no conflicting overlapping embeddings, and one auditable corpus manifest. |

@@ -1,6 +1,23 @@
 # Reproducibility
 
-Start in a checkout of the [v1.0.0 source](https://github.com/cheneyyu/pyccc/tree/v1.0.0).
+Use the [documentation source](https://github.com/cheneyyu/pyccc/tree/main)
+for the current guides and the [v1.0.0 tag](https://github.com/cheneyyu/pyccc/tree/v1.0.0)
+for the original software release.
+
+## Sequence figures
+
+```bash
+uv run python scripts/build_sequence_figures.py
+```
+
+The evaluation plot reads the animal v1 model card. The weighting example
+runs `compute_communication` on four synthetic cells with assigned priors.
+The remaining diagrams illustrate the algorithms. To reproduce the alignment
+example, install NCBI BLAST+ and run
+`python docs/_static/sequence-example/run_example.py`.
+
+## MIF example
+
 Rebuild the illustrated MIF example with Python and Node.js 18 or newer.
 The script computes each ribbon from the interaction rows returned by
 `result.trace()`. The cell illustrations are schematic.

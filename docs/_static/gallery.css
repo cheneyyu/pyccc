@@ -1,5 +1,5 @@
 /* The figures link to native-resolution PNGs, including on touch screens. */
-.pyccc-gallery-jump { font-size: 16px; line-height: 1.9; color: var(--quiet); }
+.pyccc-gallery-jump { font-size: 15px; line-height: 1.7; color: var(--quiet); }
 .pyccc-gallery-jump p { margin: .3em 0; }
 .pyccc-gallery-jump a { display: inline-block; margin-inline: .2em; }
 .pyccc-gallery-jump a:first-child { margin-left: 0; }
@@ -16,7 +16,7 @@
   line-height: 1.55;
 }
 .pyccc-gallery-item p { margin: 0 0 .7em; }
-.pyccc-gallery-item strong { color: var(--ink); font-size: 18px; }
+.pyccc-gallery-item strong { color: var(--ink); font-size: 16px; }
 .pyccc-gallery-item a.image-reference {
   display: flex;
   margin: 0 0 20px;
@@ -42,7 +42,7 @@
 .pyccc-gallery-focus .pyccc-gallery-item p:first-of-type { align-self: end; }
 .pyccc-gallery-focus .pyccc-gallery-item div.highlight-python { margin: 0; min-width: 0; }
 .pyccc-gallery-index { border-bottom: 1px solid var(--line); }
-.pyccc-gallery-index summary { color: var(--teal); font-weight: bold; padding: .85rem 0; cursor: pointer; }
+.pyccc-gallery-index summary { color: var(--link); font-weight: bold; padding: .85rem 0; cursor: pointer; }
 .pyccc-gallery-index summary:hover { text-decoration: underline; text-underline-offset: .2em; }
 .body .pyccc-gallery-index table.docutils { margin: 0 0 1em; }
 .body .pyccc-gallery-index table.docutils :is(th, td) { padding: .6em; min-width: 3rem; }

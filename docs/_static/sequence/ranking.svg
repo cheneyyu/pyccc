@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="810" height="302" viewBox="0 0 810 302" role="img" aria-labelledby="title desc" font-family="Arial, Helvetica, sans-serif">
+<title id="title">Candidate selection in the animal v1 model</title><desc id="desc">Localization and detection in cell groups restrict the proteins considered. The pair ranker uses the ordered partner vectors and role scores. A density prior and caps limit the list.</desc>
+<rect width="100%" height="100%" fill="white"/>
+<defs><marker id="head" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto"><path d="M0 1 L9 5 L0 9Z" fill="#526478"/></marker></defs>
+<text x="113" y="23" fill="#172534" font-size="18" text-anchor="middle" font-weight="700">Protein eligibility</text>
+<text x="402" y="23" fill="#172534" font-size="18" text-anchor="middle" font-weight="700">Pair features</text>
+<text x="683" y="23" fill="#172534" font-size="18" text-anchor="middle" font-weight="700">Selection</text>
+<path d="M253 7v286" fill="none" stroke="#c6d0da" stroke-width="1"/>
+<path d="M551 7v286" fill="none" stroke="#c6d0da" stroke-width="1"/>
+<text x="114" y="64" fill="#172534" font-size="17" text-anchor="middle" font-weight="400">ESM C embeddings</text>
+<path d="M114 75 V101" fill="none" stroke="#526478" stroke-width="1.6" marker-end="url(#head)"/>
+<text x="114" y="124" fill="#172534" font-size="17" text-anchor="middle" font-weight="700">Localization models</text>
+<path d="M114 136 V154 H59 V175 M114 154 H176 V175" fill="none" stroke="#526478" stroke-width="1.5"/>
+<text x="59" y="195" fill="#172534" font-size="16" text-anchor="middle" font-weight="400">Secreted</text>
+<text x="176" y="195" fill="#172534" font-size="16" text-anchor="middle" font-weight="400">Cell surface</text>
+<path d="M21 216 H211" fill="none" stroke="#c6d0da" stroke-width="1"/>
+<text x="115" y="245" fill="#526478" font-size="16" text-anchor="middle" font-weight="400">Detection in at least</text>
+<text x="115" y="266" fill="#526478" font-size="16" text-anchor="middle" font-weight="400">one cell population</text>
+<path d="M219 146h63" fill="none" stroke="#526478" stroke-width="1.6" marker-end="url(#head)"/>
+<text x="312" y="74" fill="#172534" font-size="17" text-anchor="middle" font-weight="700">L</text>
+<rect x="334.0" y="57" width="14.1" height="21.6" fill="#cdddea"/>
+<rect x="349.5" y="57" width="14.1" height="21.6" fill="#517da8"/>
+<rect x="365.0" y="57" width="14.1" height="21.6" fill="#8caecc"/>
+<rect x="380.5" y="57" width="14.1" height="21.6" fill="#eef2f6"/>
+<rect x="396.0" y="57" width="14.1" height="21.6" fill="#517da8"/>
+<rect x="411.5" y="57" width="14.1" height="21.6" fill="#315f8e"/>
+<rect x="427.0" y="57" width="14.1" height="21.6" fill="#315f8e"/>
+<rect x="442.5" y="57" width="14.1" height="21.6" fill="#cdddea"/>
+<rect x="458.0" y="57" width="14.1" height="21.6" fill="#517da8"/>
+<rect x="473.5" y="57" width="14.1" height="21.6" fill="#8caecc"/>
+<text x="312" y="113" fill="#172534" font-size="17" text-anchor="middle" font-weight="700">R</text>
+<rect x="334.0" y="96" width="14.1" height="21.6" fill="#8caecc"/>
+<rect x="349.5" y="96" width="14.1" height="21.6" fill="#8caecc"/>
+<rect x="365.0" y="96" width="14.1" height="21.6" fill="#eef2f6"/>
+<rect x="380.5" y="96" width="14.1" height="21.6" fill="#517da8"/>
+<rect x="396.0" y="96" width="14.1" height="21.6" fill="#315f8e"/>
+<rect x="411.5" y="96" width="14.1" height="21.6" fill="#cdddea"/>
+<rect x="427.0" y="96" width="14.1" height="21.6" fill="#cdddea"/>
+<rect x="442.5" y="96" width="14.1" height="21.6" fill="#eef2f6"/>
+<rect x="458.0" y="96" width="14.1" height="21.6" fill="#517da8"/>
+<rect x="473.5" y="96" width="14.1" height="21.6" fill="#315f8e"/>
+<path d="M411 130 V156" fill="none" stroke="#526478" stroke-width="1.6" marker-end="url(#head)"/>
+<text x="402" y="181" fill="#172534" font-size="17" text-anchor="middle" font-weight="700">Ordered embeddings</text>
+<text x="402" y="205" fill="#172534" font-size="16" text-anchor="middle" font-weight="400">Difference and product</text>
+<text x="402" y="229" fill="#172534" font-size="16" text-anchor="middle" font-weight="400">Similarity and distance</text>
+<text x="402" y="253" fill="#172534" font-size="16" text-anchor="middle" font-weight="400">Lengths and role scores</text>
+<path d="M516 146h63" fill="none" stroke="#526478" stroke-width="1.6" marker-end="url(#head)"/>
+<text x="685" y="64" fill="#172534" font-size="17" text-anchor="middle" font-weight="700">LightGBM ranker</text>
+<rect x="617" y="85" width="143" height="11" fill="#315f8e"/>
+<rect x="617" y="104" width="120" height="11" fill="#315f8e"/>
+<rect x="617" y="123" width="106" height="11" fill="#315f8e"/>
+<rect x="617" y="142" width="64" height="11" fill="#c6d0da"/>
+<rect x="617" y="161" width="41" height="11" fill="#c6d0da"/>
+<path d="M602 138H768" fill="none" stroke="#526478" stroke-width="1" stroke-dasharray="5 4"/>
+<text x="685" y="207" fill="#172534" font-size="16" text-anchor="middle" font-weight="400">Score cutoff, density</text>
+<text x="685" y="229" fill="#172534" font-size="16" text-anchor="middle" font-weight="400">and per-protein limits</text>
+<path d="M685 238V260" fill="none" stroke="#526478" stroke-width="1.6" marker-end="url(#head)"/>
+<text x="685" y="284" fill="#172534" font-size="17" text-anchor="middle" font-weight="700">Selected pairs</text>
+</svg>
